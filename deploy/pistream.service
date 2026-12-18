@@ -1,0 +1,25 @@
+[Unit]
+Description=PiStream media server
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pistream
+Group=pistream
+# The pistream user needs the "video" group for the Pi hardware encoder (/dev/video*).
+SupplementaryGroups=video
+WorkingDirectory=/var/lib/pistream
+ExecStart=/usr/local/bin/pistream /etc/pistream/config.toml
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=pistream=info
+# Lower priority than interactive stuff on the Pi
+Nice=5
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

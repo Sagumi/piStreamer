@@ -1,0 +1,161 @@
+use anyhow::Result;
+use rusqlite::{Connection, Row};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS media (
+    id          INTEGER PRIMARY KEY,
+    library     TEXT NOT NULL,
+    kind        TEXT NOT NULL,          -- movie | episode | track | video
+    path        TEXT NOT NULL UNIQUE,
+    title       TEXT NOT NULL,
+    show        TEXT,
+    season      INTEGER,
+    episode     INTEGER,
+    artist      TEXT,
+    album       TEXT,
+    track       INTEGER,
+    year        INTEGER,
+    size        INTEGER NOT NULL,
+    mtime       INTEGER NOT NULL,
+    container   TEXT,
+    duration    REAL,
+    video_codec TEXT,
+    audio_codec TEXT,
+    width       INTEGER,
+    height      INTEGER,
+    probed      INTEGER NOT NULL DEFAULT 0,
+    added_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_library ON media(library);
+CREATE INDEX IF NOT EXISTS media_added ON media(added_at);
+
+CREATE TABLE IF NOT EXISTS progress (
+    media_id   INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    position   REAL NOT NULL,
+    watched    INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+"#;
+
+/// A tiny wrapper that runs blocking SQLite work off the async runtime.
+/// One connection behind a mutex is plenty for a home server on a Pi.
+#[derive(Clone)]
+pub struct Db(Arc<Mutex<Connection>>);
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+        )?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    pub async fn call<F, R>(&self, f: F) -> Result<R>
+    where
+        F: FnOnce(&mut Connection) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let conn = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut guard)
+        })
+        .await?
+    }
+
+    pub async fn get(&self, id: i64) -> Result<Option<Media>> {
+        self.call(move |c| {
+            let sql = format!("SELECT {MEDIA_COLS} {MEDIA_FROM} WHERE m.id = ?1");
+            let mut stmt = c.prepare_cached(&sql)?;
+            let mut rows = stmt.query_map([id], Media::from_row)?;
+            Ok(rows.next().transpose()?)
+        })
+        .await
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Media {
+    pub id: i64,
+    pub library: String,
+    pub kind: String,
+    #[serde(skip)]
+    pub path: String,
+    pub filename: String,
+    pub title: String,
+    pub show: Option<String>,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub track: Option<i64>,
+    pub year: Option<i64>,
+    pub size: i64,
+    pub mtime: i64,
+    pub container: Option<String>,
+    pub duration: Option<f64>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub added_at: i64,
+    pub position: Option<f64>,
+    pub watched: bool,
+}
+
+pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, m.title, m.show, m.season, \
+    m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched";
+pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id";
+
+impl Media {
+    pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
+        let path: String = r.get(3)?;
+        let filename = Path::new(&path)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(Self {
+            id: r.get(0)?,
+            library: r.get(1)?,
+            kind: r.get(2)?,
+            path,
+            filename,
+            title: r.get(4)?,
+            show: r.get(5)?,
+            season: r.get(6)?,
+            episode: r.get(7)?,
+            artist: r.get(8)?,
+            album: r.get(9)?,
+            track: r.get(10)?,
+            year: r.get(11)?,
+            size: r.get(12)?,
+            mtime: r.get(13)?,
+            container: r.get(14)?,
+            duration: r.get(15)?,
+            video_codec: r.get(16)?,
+            audio_codec: r.get(17)?,
+            width: r.get(18)?,
+            height: r.get(19)?,
+            added_at: r.get(20)?,
+            position: r.get(21)?,
+            watched: r.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0,
+        })
+    }
+
+    pub fn is_audio(&self) -> bool {
+        self.kind == "track"
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

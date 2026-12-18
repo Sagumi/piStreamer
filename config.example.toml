@@ -1,0 +1,44 @@
+# PiStream configuration. Copy to config.toml and edit.
+
+# Address and port to listen on. 0.0.0.0 makes it reachable from your LAN.
+bind = "0.0.0.0:8096"
+
+# Database + thumbnail cache. Put it on the SD card or SSD, not on a slow USB stick.
+data_dir = "./data"
+
+# Rescan libraries every N minutes (0 = only at startup and when you press ⟳).
+rescan_minutes = 30
+
+# Optional login (HTTP Basic auth). Remove this section to disable.
+# Use HTTPS (e.g. Caddy as a reverse proxy) if you expose PiStream to the internet.
+# [auth]
+# username = "me"
+# password = "change-me"
+
+[transcode]
+ffmpeg = "ffmpeg"
+ffprobe = "ffprobe"
+# Raspberry Pi 4: "h264_v4l2m2m" uses the hardware H.264 encoder (much faster).
+# Raspberry Pi 5 has no hardware encoder: keep "libx264" and a low max_height.
+video_encoder = "libx264"
+max_height = 720
+video_bitrate_kbps = 3000
+max_transcodes = 1      # full video transcodes at once (CPU heavy)
+max_remuxes = 4         # remux sessions at once (cheap)
+extra_video_args = []
+
+# One [[library]] block per folder. kind = "movies" | "shows" | "music" | "mixed"
+[[library]]
+name = "Movies"
+path = "/mnt/media/Movies"
+kind = "movies"
+
+[[library]]
+name = "TV Shows"
+path = "/mnt/media/TV"
+kind = "shows"
+
+[[library]]
+name = "Music"
+path = "/mnt/media/Music"
+kind = "music"

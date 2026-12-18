@@ -1,0 +1,233 @@
+use crate::db::{now, Media, MEDIA_COLS, MEDIA_FROM};
+use crate::{auth, stream, subs, thumbs, AppState};
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{middleware, Json, Router};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tower_http::trace::TraceLayer;
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+
+pub fn router(st: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/api/status", get(status))
+        .route("/api/libraries", get(libraries))
+        .route("/api/home", get(home))
+        .route("/api/media", get(list_media))
+        .route("/api/media/{id}", get(media_detail))
+        .route("/api/media/{id}/direct", get(stream::direct))
+        .route("/api/media/{id}/stream", get(stream::stream))
+        .route("/api/media/{id}/keyframe", get(stream::keyframe))
+        .route("/api/media/{id}/thumb", get(thumbs::thumb))
+        .route("/api/media/{id}/subtitles/{idx}", get(subs::serve))
+        .route("/api/media/{id}/progress", put(set_progress))
+        .route("/api/scan", post(scan))
+        .layer(middleware::from_fn_with_state(st.clone(), auth::require))
+        .layer(TraceLayer::new_for_http())
+        .with_state(st)
+}
+
+pub enum ApiError {
+    NotFound,
+    Bad(String),
+    Busy(String),
+    Internal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError::Internal(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (code, msg) = match self {
+            ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
+            ApiError::Bad(m) => (StatusCode::BAD_REQUEST, m),
+            ApiError::Busy(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
+            ApiError::Internal(e) => {
+                tracing::error!("{e:#}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+            }
+        };
+        (code, Json(json!({ "error": msg }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+async fn status(State(st): State<Arc<AppState>>) -> ApiResult<Value> {
+    let total: i64 = st.db.call(|c| Ok(c.query_row("SELECT COUNT(*) FROM media", [], |r| r.get(0))?)).await?;
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "scanning": st.scanning.load(Ordering::SeqCst),
+        "items": total,
+        "ffmpeg": st.ffmpeg_ok,
+        "ffprobe": st.ffprobe_ok,
+        "encoder": st.cfg.transcode.video_encoder,
+    })))
+}
+
+#[derive(Serialize)]
+struct LibraryInfo {
+    name: String,
+    kind: &'static str,
+    count: i64,
+    online: bool,
+}
+
+async fn libraries(State(st): State<Arc<AppState>>) -> ApiResult<Vec<LibraryInfo>> {
+    let counts: std::collections::HashMap<String, i64> = st
+        .db
+        .call(|c| {
+            Ok(c.prepare("SELECT library, COUNT(*) FROM media GROUP BY library")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await?;
+    Ok(Json(
+        st.cfg
+            .libraries
+            .iter()
+            .map(|l| LibraryInfo {
+                name: l.name.clone(),
+                kind: l.kind.as_str(),
+                count: counts.get(&l.name).copied().unwrap_or(0),
+                online: l.path.is_dir(),
+            })
+            .collect(),
+    ))
+}
+
+async fn query_media(st: &AppState, where_sql: &'static str, args: Vec<String>, tail: &'static str) -> Result<Vec<Media>, ApiError> {
+    Ok(st
+        .db
+        .call(move |c| {
+            let sql = format!("SELECT {MEDIA_COLS} {MEDIA_FROM} WHERE {where_sql} {tail}");
+            let mut stmt = c.prepare_cached(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(args.iter()), Media::from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await?)
+}
+
+#[derive(Serialize)]
+struct Home {
+    #[serde(rename = "continue")]
+    continue_watching: Vec<Media>,
+    recent: Vec<Media>,
+}
+
+async fn home(State(st): State<Arc<AppState>>) -> ApiResult<Home> {
+    let continue_watching = query_media(
+        &st,
+        "p.watched = 0 AND p.position > 0",
+        vec![],
+        "ORDER BY p.updated_at DESC LIMIT 20",
+    )
+    .await?;
+    let recent = query_media(&st, "m.kind != 'track'", vec![], "ORDER BY m.added_at DESC, m.id DESC LIMIT 30").await?;
+    Ok(Json(Home { continue_watching, recent }))
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    library: Option<String>,
+    q: Option<String>,
+}
+
+async fn list_media(State(st): State<Arc<AppState>>, Query(q): Query<ListQuery>) -> ApiResult<Vec<Media>> {
+    let tail = "ORDER BY m.title COLLATE NOCASE";
+    let items = match (q.library, q.q.filter(|s| !s.trim().is_empty())) {
+        (Some(lib), None) => query_media(&st, "m.library = ?1", vec![lib], tail).await?,
+        (lib, Some(search)) => {
+            let like = format!("%{}%", search.trim().replace('%', "\\%").replace('_', "\\_"));
+            let cond = "(m.title LIKE ?1 ESCAPE '\\' OR m.show LIKE ?1 ESCAPE '\\' \
+                        OR m.artist LIKE ?1 ESCAPE '\\' OR m.album LIKE ?1 ESCAPE '\\') \
+                        AND (?2 = '' OR m.library = ?2)";
+            let mut items = query_media(&st, cond, vec![like, lib.unwrap_or_default()], "ORDER BY m.title COLLATE NOCASE LIMIT 300").await?;
+            items.truncate(300);
+            items
+        }
+        (None, None) => query_media(&st, "1", vec![], tail).await?,
+    };
+    Ok(Json(items))
+}
+
+async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
+    let decision = stream::decide(&m);
+    let subtitles = subs::list(&m.path);
+    // Episodes of the same show, for "next episode".
+    let siblings: Vec<i64> = if m.kind == "episode" {
+        let (lib, show) = (m.library.clone(), m.show.clone());
+        st.db
+            .call(move |c| {
+                Ok(c.prepare(
+                    "SELECT id FROM media WHERE library = ?1 AND show IS ?2 AND kind = 'episode' \
+                     ORDER BY season, episode, title",
+                )?
+                .query_map(params![lib, show], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+            })
+            .await?
+    } else {
+        vec![]
+    };
+    let next = siblings.iter().position(|&x| x == id).and_then(|i| siblings.get(i + 1)).copied();
+    Ok(Json(json!({
+        "media": m,
+        "playback": decision,
+        "subtitles": subtitles,
+        "next": next,
+        "ffmpeg": st.ffmpeg_ok,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ProgressBody {
+    position: f64,
+    duration: Option<f64>,
+    watched: Option<bool>,
+}
+
+async fn set_progress(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(b): Json<ProgressBody>,
+) -> Result<StatusCode, ApiError> {
+    let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
+    let duration = b.duration.or(m.duration).unwrap_or(0.0);
+    let watched = b.watched.unwrap_or(duration > 0.0 && b.position >= duration * 0.92);
+    let position = if watched { 0.0 } else { b.position.max(0.0) };
+    st.db
+        .call(move |c| {
+            if position < 1.0 && !watched {
+                c.execute("DELETE FROM progress WHERE media_id = ?1", [id])?;
+            } else {
+                c.execute(
+                    "INSERT INTO progress (media_id, position, watched, updated_at) VALUES (?1, ?2, ?3, ?4) \
+                     ON CONFLICT(media_id) DO UPDATE SET position = ?2, watched = ?3, updated_at = ?4",
+                    params![id, position, watched as i64, now()],
+                )?;
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn scan(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    st.scan_requested.notify_one();
+    (StatusCode::ACCEPTED, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "ok": true })))
+}

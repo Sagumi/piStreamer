@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiStream</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23e5a00d'/><path d='M12 9l12 7-12 7z' fill='%23111'/></svg>">
+<style>
+:root{--bg:#0f1115;--panel:#181b22;--panel2:#20242d;--text:#e8e8ea;--muted:#9aa0aa;--accent:#e5a00d;--radius:10px}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:var(--panel2);border:1px solid #2c313c;border-radius:8px;padding:.45em .9em;cursor:pointer}
+button:hover{border-color:#3d4452}
+button.primary{background:var(--accent);color:#111;border-color:var(--accent);font-weight:600}
+input,select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid #2c313c;border-radius:8px;padding:.45em .7em}
+header{position:sticky;top:0;z-index:5;display:flex;gap:1rem;align-items:center;padding:.7rem 1.2rem;background:rgba(15,17,21,.92);backdrop-filter:blur(8px);border-bottom:1px solid #1f232b}
+.logo{font-weight:800;font-size:1.15rem;letter-spacing:.3px}.logo b{color:var(--accent)}
+nav{display:flex;gap:.3rem;flex-wrap:wrap;flex:1}
+nav a{padding:.35em .8em;border-radius:8px;color:var(--muted)}
+nav a.active,nav a:hover{color:var(--text);background:var(--panel2)}
+#search{width:min(240px,30vw)}
+#scanning{color:var(--accent);font-size:.85em;display:none}
+main{padding:1.2rem;max-width:1500px;margin:0 auto}
+h2{font-size:1.15rem;margin:1.4rem 0 .7rem}
+h1{margin:.2rem 0 1rem;font-size:1.6rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:1rem}
+.grid.wide{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.row{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(150px,170px);gap:1rem;overflow-x:auto;padding-bottom:.5rem}
+.row.wide{grid-auto-columns:minmax(230px,260px)}
+.card{cursor:pointer;min-width:0}
+.thumb{position:relative;aspect-ratio:2/3;background:var(--panel) center/cover no-repeat;border-radius:var(--radius);overflow:hidden;display:flex;align-items:center;justify-content:center;color:#5a606b;font-size:2.2rem;transition:transform .15s}
+.wide .thumb,.thumb.wide{aspect-ratio:16/9}
+.square .thumb{aspect-ratio:1}
+.card:hover .thumb{transform:translateY(-3px);outline:2px solid var(--accent)}
+.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.bar{position:absolute;left:0;bottom:0;height:4px;background:var(--accent)}
+.badge{position:absolute;top:6px;right:6px;background:var(--accent);color:#111;border-radius:50%;width:22px;height:22px;font-size:13px;display:flex;align-items:center;justify-content:center;font-weight:700}
+.card .t{margin-top:.4rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .s{color:var(--muted);font-size:.85em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.list{background:var(--panel);border-radius:var(--radius);overflow:hidden}
+.item{display:flex;gap:1rem;align-items:center;padding:.6rem .9rem;border-bottom:1px solid #22262f;cursor:pointer}
+.item:last-child{border-bottom:0}.item:hover{background:var(--panel2)}
+.item .n{color:var(--muted);width:2.2em;text-align:right;flex:none}
+.item .grow{flex:1;min-width:0}.item .grow div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .d{color:var(--muted);font-size:.85em}
+.item.playing{color:var(--accent)}
+.empty{color:var(--muted);padding:2rem 0}
+.muted{color:var(--muted)}
+.tabs{display:flex;gap:.4rem;margin:.4rem 0 1rem;flex-wrap:wrap}
+.tabs button.on{background:var(--accent);color:#111;border-color:var(--accent)}
+/* detail modal */
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:20;padding:1rem}
+#modal .box{background:var(--panel);border-radius:14px;max-width:820px;width:100%;display:flex;gap:1.4rem;padding:1.4rem;max-height:90vh;overflow:auto;position:relative}
+#modal .poster{width:200px;flex:none}
+#modal .meta{color:var(--muted);margin:.3rem 0 .9rem}
+#modal .tech{font-size:.82em;color:var(--muted);margin-top:1rem;line-height:1.7}
+#modal .actions{display:flex;gap:.5rem;flex-wrap:wrap}
+#modal .x{position:absolute;top:.6rem;right:.6rem;border:0;background:none;font-size:1.4rem}
+@media(max-width:600px){#modal .box{flex-direction:column}#modal .poster{width:140px}}
+/* video player */
+#player{position:fixed;inset:0;background:#000;z-index:30;display:none}
+#player video{width:100%;height:100%;object-fit:contain;background:#000}
+#player .top,#player .controls{position:absolute;left:0;right:0;padding:1rem 1.2rem;transition:opacity .25s}
+#player .top{top:0;background:linear-gradient(#000c,transparent);display:flex;gap:1rem;align-items:center}
+#player .top .title{flex:1;font-weight:600;font-size:1.1rem}
+#player .controls{bottom:0;background:linear-gradient(transparent,#000d)}
+#player.idle .top,#player.idle .controls{opacity:0}
+#player.idle{cursor:none}
+#player .msg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#000a;padding:.7rem 1.1rem;border-radius:10px;display:none;text-align:center}
+.ctl{display:flex;gap:.7rem;align-items:center}
+.ctl button{background:none;border:0;font-size:1.25rem;padding:.2em .35em;line-height:1}
+.ctl .time{font-variant-numeric:tabular-nums;font-size:.85em;color:#ccc;white-space:nowrap}
+.ctl select{font-size:.8em;padding:.2em .4em}
+.seek{flex:1;accent-color:var(--accent);cursor:pointer}
+.vol{width:80px;accent-color:var(--accent)}
+/* audio bar */
+#audiobar{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid #2a2f39;padding:.55rem 1rem;z-index:15;display:none;gap:1rem;align-items:center}
+#audiobar img{width:46px;height:46px;border-radius:6px;object-fit:cover;background:var(--panel2)}
+#audiobar .info{width:220px;min-width:0}
+#audiobar .info div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.audio main{padding-bottom:6rem}
+@media(max-width:700px){#audiobar .info{width:110px}.vol{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="#/"><b>▶</b> PiStream</a>
+  <nav id="nav"></nav>
+  <span id="scanning">● scanning…</span>
+  <input id="search" type="search" placeholder="Search…">
+  <button id="rescan" title="Rescan libraries">⟳</button>
+</header>
+<main id="view"></main>
+
+<div id="modal"><div class="box"></div></div>
+
+<div id="player">
+  <video playsinline></video>
+  <div class="msg"></div>
+  <div class="top"><button data-r="close" title="Close (Esc)">✕</button><div class="title"></div></div>
+  <div class="controls ctl">
+    <button data-r="play" title="Play/pause (Space)">▶</button>
+    <button data-r="back" title="Back 10s (←)">↺</button>
+    <button data-r="fwd" title="Forward 30s (→)">↻</button>
+    <span class="time" data-r="cur">0:00</span>
+    <input class="seek" data-r="seek" type="range" min="0" max="1000" value="0" step="1">
+    <span class="time" data-r="dur">0:00</span>
+    <select data-r="subs" title="Subtitles"></select>
+    <select data-r="mode" title="Playback mode"></select>
+    <button data-r="next" title="Next episode">⏭</button>
+    <input class="vol" data-r="vol" type="range" min="0" max="1" step="0.05" value="1">
+    <button data-r="fs" title="Fullscreen (F)">⛶</button>
+  </div>
+</div>
+
+<div id="audiobar" class="ctl">
+  <audio></audio>
+  <img alt="">
+  <div class="info"><div class="t"></div><div class="s muted"></div></div>
+  <button data-r="prev" title="Previous">⏮</button>
+  <button data-r="play">▶</button>
+  <button data-r="next" title="Next">⏭</button>
+  <span class="time" data-r="cur">0:00</span>
+  <input class="seek" data-r="seek" type="range" min="0" max="1000" value="0">
+  <span class="time" data-r="dur">0:00</span>
+  <input class="vol" data-r="vol" type="range" min="0" max="1" step="0.05" value="1">
+  <button data-r="close" title="Stop">✕</button>
+</div>
+
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.status === 204 ? null : r.json();
+};
+const fmt = s => {
+  if (!isFinite(s) || s < 0) s = 0;
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
+const human = s => s >= 3600 ? `${Math.floor(s/3600)}h ${Math.round(s%3600/60)}m` : `${Math.round(s/60)} min`;
+const epCode = m => `S${String(m.season).padStart(2,"0")}E${String(m.episode).padStart(2,"0")}`;
+const enc = encodeURIComponent;
+const ICON = {movie:"🎬", episode:"📺", video:"📺", track:"🎵", show:"📺", album:"💿"};
+
+let libraries = [];
+const libCache = new Map();
+async function libItems(name, force) {
+  if (force || !libCache.has(name)) libCache.set(name, await api(`/api/media?library=${enc(name)}`));
+  return libCache.get(name);
+}
+
+/* ---------- cards ---------- */
+function thumbEl(url, icon, progress, watched) {
+  return `<div class="thumb">${icon}<img loading="lazy" src="${url}" onerror="this.remove()" alt="">` +
+    (progress ? `<div class="bar" style="width:${Math.min(100, progress * 100)}%"></div>` : "") +
+    (watched ? `<div class="badge">✓</div>` : "") + `</div>`;
+}
+function mediaCard(m) {
+  const sub = m.kind === "episode" ? `${m.show} · ${epCode(m)}` : m.kind === "track" ? (m.artist || "") : (m.year || "");
+  const prog = m.position && m.duration ? m.position / m.duration : 0;
+  return `<div class="card" data-id="${m.id}">${thumbEl(`/api/media/${m.id}/thumb`, ICON[m.kind], prog, m.watched)}
+    <div class="t">${esc(m.kind === "episode" ? m.title : m.title)}</div><div class="s">${esc(sub)}</div></div>`;
+}
+function groupCard(href, thumbId, icon, title, sub) {
+  return `<a class="card" href="${href}">${thumbEl(`/api/media/${thumbId}/thumb?poster=true`, icon)}
+    <div class="t">${esc(title)}</div><div class="s">${esc(sub)}</div></a>`;
+}
+function bindCards(root) {
+  root.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openDetail(+c.dataset.id));
+}
+
+/* ---------- views ---------- */
+const view = $("#view");
+function setActive(hash) {
+  document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("active", hash === a.getAttribute("href") || (a.getAttribute("href") !== "#/" && hash.startsWith(a.getAttribute("href") + "/"))));
+}
+
+async function renderHome() {
+  const h = await api("/api/home");
+  let html = "";
+  if (h.continue.length) html += `<h2>Continue watching</h2><div class="row wide">${h.continue.map(mediaCard).join("")}</div>`;
+  if (h.recent.length) html += `<h2>Recently added</h2><div class="row">${h.recent.map(mediaCard).join("")}</div>`;
+  if (!html) html = `<div class="empty">Your library is empty. Add <code>[[library]]</code> entries to <code>config.toml</code> and press ⟳ to scan.</div>`;
+  view.innerHTML = html;
+  view.querySelectorAll(".row.wide .thumb").forEach(t => t.classList.add("wide"));
+  bindCards(view);
+}
+
+function groupBy(items, key) {
+  const m = new Map();
+  for (const it of items) { const k = key(it); if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
+  return m;
+}
+const byName = (a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: "base"});
+
+async function renderLibrary(name, tab) {
+  const lib = libraries.find(l => l.name === name);
+  if (!lib) return view.innerHTML = `<div class="empty">Unknown library.</div>`;
+  const items = await libItems(name);
+  const movies = items.filter(m => m.kind === "movie");
+  const shows = groupBy(items.filter(m => m.kind === "episode" || (m.kind === "video" && m.show)), m => m.show);
+  const videos = items.filter(m => m.kind === "video" && !m.show);
+  const albums = groupBy(items.filter(m => m.kind === "track"), m => `${m.artist || "Unknown artist"}\u0000${m.album || "Unknown album"}`);
+
+  const sections = [];
+  if (shows.size) sections.push(["shows", `Shows (${shows.size})`]);
+  if (movies.length) sections.push(["movies", `Movies (${movies.length})`]);
+  if (albums.size) sections.push(["albums", `Albums (${albums.size})`]);
+  if (videos.length) sections.push(["videos", `Videos (${videos.length})`]);
+  if (!sections.length) return view.innerHTML = `<h1>${esc(name)}</h1><div class="empty">${lib.online ? "Nothing here yet." : "Library folder is offline."}</div>`;
+  tab = sections.find(s => s[0] === tab) ? tab : sections[0][0];
+
+  let html = `<h1>${esc(name)}</h1>`;
+  if (sections.length > 1) html += `<div class="tabs">${sections.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  const L = enc(name);
+  if (tab === "movies") html += `<div class="grid">${movies.map(mediaCard).join("")}</div>`;
+  if (tab === "videos") html += `<div class="grid wide">${videos.map(mediaCard).join("")}</div>`;
+  if (tab === "shows") {
+    const list = [...shows.entries()].sort((a, b) => byName(a[0], b[0]));
+    html += `<div class="grid">${list.map(([show, eps]) => {
+      const unwatched = eps.filter(e => !e.watched).length;
+      return groupCard(`#/show/${L}/${enc(show)}`, eps[0].id, ICON.show, show, `${eps.length} episodes${unwatched && unwatched < eps.length ? ` · ${unwatched} unwatched` : ""}`);
+    }).join("")}</div>`;
+  }
+  if (tab === "albums") {
+    const list = [...albums.entries()].sort((a, b) => byName(a[0], b[0]));
+    html += `<div class="grid square">${list.map(([k, tracks]) => {
+      const [artist, album] = k.split("\u0000");
+      return groupCard(`#/album/${L}/${enc(artist)}/${enc(album)}`, tracks[0].id, ICON.album, album, artist);
+    }).join("")}</div>`;
+  }
+  view.innerHTML = html;
+  view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.hash = `#/lib/${L}/${b.dataset.tab}`);
+  bindCards(view);
+}
+
+async function renderShow(lib, show) {
+  const eps = (await libItems(lib)).filter(m => m.show === show && (m.kind === "episode" || m.kind === "video"));
+  eps.sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0) || byName(a.title, b.title));
+  const seasons = groupBy(eps, e => e.season ?? 0);
+  const nextUp = eps.find(e => e.position > 0 && !e.watched) || eps.find(e => !e.watched) || eps[0];
+  let html = `<a class="muted" href="#/lib/${enc(lib)}/shows">← ${esc(lib)}</a><h1>${esc(show)}</h1>`;
+  if (nextUp) html += `<button class="primary" id="playnext">▶ ${nextUp.position > 0 ? "Resume" : "Play"} ${nextUp.season != null ? epCode(nextUp) : esc(nextUp.title)}</button>`;
+  for (const [s, list] of seasons) {
+    html += `<h2>${s ? `Season ${s}` : "Specials / other"}</h2><div class="list">${list.map(e => `
+      <div class="item" data-id="${e.id}"><span class="n">${e.episode ?? ""}</span>
+        <div class="grow"><div>${esc(e.title)}</div><div class="d">${e.duration ? human(e.duration) : ""}${e.position && !e.watched ? ` · ${fmt(e.position)} watched` : ""}</div></div>
+        <span>${e.watched ? "✓" : ""}</span></div>`).join("")}</div>`;
+  }
+  view.innerHTML = html;
+  view.querySelectorAll(".item").forEach(i => i.onclick = () => openDetail(+i.dataset.id));
+  if (nextUp) $("#playnext").onclick = () => playVideo(nextUp.id);
+}
+
+async function renderAlbum(lib, artist, album) {
+  const tracks = (await libItems(lib)).filter(m => m.kind === "track" && (m.artist || "Unknown artist") === artist && (m.album || "Unknown album") === album);
+  tracks.sort((a, b) => (a.track ?? 999) - (b.track ?? 999) || byName(a.title, b.title));
+  const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  view.innerHTML = `<a class="muted" href="#/lib/${enc(lib)}/albums">← ${esc(lib)}</a>
+    <div style="display:flex;gap:1.4rem;align-items:flex-end;margin:1rem 0">
+      <div style="width:160px" class="square">${thumbEl(`/api/media/${tracks[0]?.id}/thumb?poster=true`, ICON.album)}</div>
+      <div><h1 style="margin:0">${esc(album)}</h1><div class="muted">${esc(artist)} · ${tracks.length} tracks${total ? ` · ${human(total)}` : ""}</div>
+      <p><button class="primary" id="playall">▶ Play album</button></p></div></div>
+    <div class="list">${tracks.map((t, i) => `<div class="item" data-i="${i}" data-id="${t.id}"><span class="n">${t.track ?? i + 1}</span>
+      <div class="grow"><div>${esc(t.title)}</div></div><span class="d">${t.duration ? fmt(t.duration) : ""}</span></div>`).join("")}</div>`;
+  $("#playall").onclick = () => audio.playQueue(tracks, 0);
+  view.querySelectorAll(".item").forEach(i => i.onclick = () => audio.playQueue(tracks, +i.dataset.i));
+  audio.highlight();
+}
+
+async function renderSearch(q) {
+  const items = await api(`/api/media?q=${enc(q)}`);
+  view.innerHTML = `<h1>Results for “${esc(q)}”</h1>` + (items.length ? `<div class="grid">${items.map(mediaCard).join("")}</div>` : `<div class="empty">No matches.</div>`);
+  bindCards(view);
+}
+
+async function route() {
+  const hash = location.hash || "#/";
+  const parts = hash.slice(2).split("/").map(decodeURIComponent);
+  setActive(hash);
+  try {
+    if (parts[0] === "lib") await renderLibrary(parts[1], parts[2]);
+    else if (parts[0] === "show") await renderShow(parts[1], parts[2]);
+    else if (parts[0] === "album") await renderAlbum(parts[1], parts[2], parts[3]);
+    else if (parts[0] === "search") await renderSearch(parts.slice(1).join("/"));
+    else await renderHome();
+  } catch (e) {
+    view.innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`;
+  }
+}
+
+/* ---------- detail modal ---------- */
+const modal = $("#modal");
+modal.onclick = e => { if (e.target === modal) closeModal(); };
+function closeModal() { modal.style.display = "none"; }
+
+async function openDetail(id) {
+  const d = await api(`/api/media/${id}`);
+  const m = d.media;
+  if (m.kind === "track") return audio.playQueue([m], 0);
+  const meta = [m.year, m.duration && human(m.duration), m.height && `${m.height}p`].filter(Boolean).join(" · ");
+  const heading = m.kind === "episode" ? `<div class="muted">${esc(m.show)} · ${epCode(m)}</div><h1>${esc(m.title)}</h1>` : `<h1>${esc(m.title)}</h1>`;
+  const resume = m.position > 0 && !m.watched;
+  $(".box", modal).innerHTML = `<button class="x">✕</button>
+    <div class="poster ${m.kind === "movie" ? "" : "wide"}">${thumbEl(`/api/media/${m.id}/thumb`, ICON[m.kind])}</div>
+    <div style="flex:1;min-width:0">${heading}<div class="meta">${esc(meta)}</div>
+      <div class="actions">
+        <button class="primary" data-a="play">▶ ${resume ? `Resume from ${fmt(m.position)}` : "Play"}</button>
+        ${resume ? `<button data-a="restart">Start over</button>` : ""}
+        <button data-a="watched">${m.watched ? "Mark unwatched" : "Mark watched"}</button>
+      </div>
+      <div class="tech">
+        <div>File: ${esc(m.filename)} (${(m.size / 1e9).toFixed(2)} GB)</div>
+        <div>Video: ${esc(m.video_codec || "?")}${m.width ? ` ${m.width}×${m.height}` : ""} · Audio: ${esc(m.audio_codec || "?")}</div>
+        <div>Playback: <b>${d.playback.mode}</b> — ${esc(d.playback.reason)}</div>
+        ${d.subtitles.length ? `<div>Subtitles: ${d.subtitles.map(s => esc(s.label)).join(", ")}</div>` : ""}
+      </div>
+    </div>`;
+  if (m.kind !== "movie") $(".poster .thumb", modal).classList.add("wide");
+  modal.style.display = "flex";
+  $(".x", modal).onclick = closeModal;
+  $("[data-a=play]", modal).onclick = () => { closeModal(); playVideo(id, d); };
+  const r = $("[data-a=restart]", modal);
+  if (r) r.onclick = () => { closeModal(); playVideo(id, d, 0); };
+  $("[data-a=watched]", modal).onclick = async () => {
+    await api(`/api/media/${id}/progress`, {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({position: 0, watched: !m.watched})});
+    libCache.clear(); closeModal(); route();
+  };
+}
+
+/* ---------- shared transport (video + audio) ---------- */
+// For direct play the browser can seek natively. For remux/transcode the
+// stream always starts at `offset`, so seeking restarts ffmpeg at a new offset.
+class Transport {
+  constructor(root, el) {
+    this.root = root; this.el = el; this.offset = 0; this.media = null; this.mode = "direct";
+    this.r = n => root.querySelector(`[data-r=${n}]`);
+    this.seeking = false;
+    const seek = this.r("seek");
+    seek.oninput = () => { this.seeking = true; this.r("cur").textContent = fmt(seek.value / 1000 * this.duration()); };
+    seek.onchange = () => { this.seeking = false; this.seek(seek.value / 1000 * this.duration()); };
+    this.r("play").onclick = () => this.toggle();
+    const vol = this.r("vol");
+    vol.value = localStorage.volume ?? 1; el.volume = vol.value;
+    vol.oninput = () => { el.volume = vol.value; localStorage.volume = vol.value; };
+    el.addEventListener("timeupdate", () => this.tick());
+    el.addEventListener("play", () => this.r("play").textContent = "⏸");
+    el.addEventListener("pause", () => { this.r("play").textContent = "▶"; this.save(); });
+    el.addEventListener("loadedmetadata", () => this.tick());
+    this.saveTimer = setInterval(() => { if (this.media && !el.paused) this.save(); }, 10000);
+  }
+  duration() { return this.media?.duration || (this.mode === "direct" && isFinite(this.el.duration) ? this.el.duration : 0); }
+  position() { return this.offset + (this.el.currentTime || 0); }
+  async load(media, mode, start = 0) {
+    const token = this.loadToken = (this.loadToken || 0) + 1;
+    this.media = media; this.mode = mode;
+    if (mode === "direct") {
+      this.offset = 0;
+      this.el.src = `/api/media/${media.id}/direct`;
+      if (start > 0) this.el.addEventListener("loadedmetadata", () => { this.el.currentTime = start; }, {once: true});
+    } else {
+      // A copied (remuxed) video can only start on a keyframe: ask where that is,
+      // so the clock and subtitles line up with what is actually shown.
+      if (mode === "remux" && start > 0 && media.video_codec) {
+        try { start = (await api(`/api/media/${media.id}/keyframe?t=${start.toFixed(3)}`)).start; } catch {}
+        if (token !== this.loadToken) return; // a newer seek superseded this one
+      }
+      this.offset = start;
+      // ffmpeg needs a small margin past the keyframe or it falls back to the previous one.
+      const pad = mode === "remux" && start > 0 ? 0.25 : 0;
+      this.el.src = `/api/media/${media.id}/stream?mode=${mode}&start=${(start + pad).toFixed(3)}`;
+    }
+    this.el.play().catch(() => {});
+    this.onload?.();
+  }
+  seek(t) {
+    t = Math.max(0, Math.min(t, this.duration() || t));
+    if (this.mode === "direct") this.el.currentTime = t;
+    else this.load(this.media, this.mode, t);
+  }
+  toggle() { this.el.paused ? this.el.play() : this.el.pause(); }
+  tick() {
+    if (this.seeking) return;
+    const d = this.duration(), p = this.position();
+    this.r("cur").textContent = fmt(p);
+    this.r("dur").textContent = fmt(d);
+    this.r("seek").value = d ? p / d * 1000 : 0;
+  }
+  save(extra = {}) {
+    if (!this.media) return;
+    const body = {position: this.position(), duration: this.duration() || null, ...extra};
+    fetch(`/api/media/${this.media.id}/progress`, {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), keepalive: true});
+  }
+  stop() { this.save(); this.el.pause(); this.el.removeAttribute("src"); this.el.load(); this.media = null; }
+}
+
+/* ---------- video player ---------- */
+const playerEl = $("#player");
+const video = $("video", playerEl);
+const vt = new Transport(playerEl, video);
+let current = null; // media detail response
+const msg = (t, ms = 2500) => {
+  const m = $(".msg", playerEl); m.textContent = t; m.style.display = t ? "block" : "none";
+  clearTimeout(msg.t); if (t && ms) msg.t = setTimeout(() => m.style.display = "none", ms);
+};
+
+async function playVideo(id, detail, startAt) {
+  audio.stop();
+  const d = detail || await api(`/api/media/${id}`);
+  current = d;
+  const m = d.media;
+  $(".title", playerEl).textContent = m.kind === "episode" ? `${m.show} · ${epCode(m)} · ${m.title}` : m.title;
+  const modeSel = vt.r("mode");
+  const modes = d.ffmpeg ? ["direct", "remux", "transcode"] : ["direct"];
+  modeSel.innerHTML = modes.map(x => `<option value="${x}">${x}${x === d.playback.mode ? " (auto)" : ""}</option>`).join("");
+  const mode = d.ffmpeg ? d.playback.mode : "direct";
+  modeSel.value = mode;
+  modeSel.onchange = () => vt.load(m, modeSel.value, vt.position());
+  const subSel = vt.r("subs");
+  subSel.innerHTML = `<option value="">Subtitles off</option>` + d.subtitles.map(s => `<option value="${s.index}">${esc(s.label)}</option>`).join("");
+  subSel.style.display = d.subtitles.length ? "" : "none";
+  subSel.value = localStorage.subsOn && d.subtitles.length ? "0" : "";
+  subSel.onchange = () => { localStorage.subsOn = subSel.value ? "1" : ""; applySubs(); };
+  vt.r("next").style.display = d.next ? "" : "none";
+  playerEl.style.display = "block";
+  document.body.style.overflow = "hidden";
+  const start = startAt ?? (m.position > 0 && !m.watched ? m.position : 0);
+  vt.load(m, mode, start);
+  wake();
+}
+vt.onload = () => applySubs();
+function applySubs() {
+  video.querySelectorAll("track").forEach(t => t.remove());
+  const idx = vt.r("subs").value;
+  if (idx === "" || !current) return;
+  const tr = document.createElement("track");
+  tr.kind = "subtitles"; tr.default = true;
+  tr.src = `/api/media/${current.media.id}/subtitles/${idx}?offset=${vt.offset}`;
+  video.appendChild(tr);
+  tr.addEventListener("load", () => { tr.track.mode = "showing"; });
+  tr.track.mode = "showing";
+}
+function closePlayer() {
+  vt.stop();
+  playerEl.style.display = "none";
+  document.body.style.overflow = "";
+  if (document.fullscreenElement) document.exitFullscreen();
+  current = null; libCache.clear(); route();
+}
+vt.r("close").onclick = closePlayer;
+vt.r("back").onclick = () => vt.seek(vt.position() - 10);
+vt.r("fwd").onclick = () => vt.seek(vt.position() + 30);
+vt.r("fs").onclick = () => document.fullscreenElement ? document.exitFullscreen() : playerEl.requestFullscreen?.();
+vt.r("next").onclick = () => { if (current?.next) { vt.save(); playVideo(current.next); } };
+video.addEventListener("click", () => vt.toggle());
+video.addEventListener("dblclick", () => vt.r("fs").click());
+video.addEventListener("waiting", () => msg("Buffering…", 0));
+video.addEventListener("playing", () => msg(""));
+video.addEventListener("ended", () => {
+  // A transcode can end early if ffmpeg is killed; only treat it as finished near the end.
+  const d = vt.duration();
+  if (d && vt.position() < d - 15) return msg("Stream ended unexpectedly");
+  vt.save({watched: true});
+  if (current?.next) { msg("Playing next episode…"); setTimeout(() => current && playVideo(current.next), 1500); }
+});
+video.addEventListener("error", () => {
+  if (!vt.media || !video.getAttribute("src")) return;
+  // Automatic fallback: direct -> remux -> transcode.
+  const order = ["direct", "remux", "transcode"];
+  const i = order.indexOf(vt.mode);
+  if (current?.ffmpeg && i < order.length - 1) {
+    const next = order[i + 1];
+    msg(`Can't play in ${vt.mode} mode, trying ${next}…`);
+    vt.r("mode").value = next;
+    vt.load(vt.media, next, vt.position());
+  } else msg("This file cannot be played", 0);
+});
+let idleTimer;
+function wake() {
+  playerEl.classList.remove("idle");
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!video.paused) playerEl.classList.add("idle"); }, 3000);
+}
+playerEl.addEventListener("mousemove", wake);
+playerEl.addEventListener("touchstart", wake, {passive: true});
+
+/* ---------- audio player ---------- */
+const audioBar = $("#audiobar");
+const audio = new (class extends Transport {
+  constructor() { super(audioBar, $("audio", audioBar)); this.queue = []; this.i = 0;
+    this.el.addEventListener("ended", () => { this.save({watched: true}); this.go(1); });
+    this.el.addEventListener("error", () => { if (this.media && this.mode === "direct") this.load(this.media, "transcode", 0); });
+    this.r("prev").onclick = () => this.position() > 5 ? this.seek(0) : this.go(-1);
+    this.r("next").onclick = () => this.go(1);
+    this.r("close").onclick = () => this.stop();
+  }
+  async playQueue(tracks, i) {
+    if (current) closePlayer();
+    this.queue = tracks; this.i = i; this.start();
+  }
+  async start() {
+    const t = this.queue[this.i];
+    if (!t) return this.stop();
+    const d = await api(`/api/media/${t.id}`);
+    const m = d.media;
+    $("img", audioBar).src = `/api/media/${m.id}/thumb?poster=true`;
+    $(".t", audioBar).textContent = m.title;
+    $(".s", audioBar).textContent = [m.artist, m.album].filter(Boolean).join(" — ");
+    audioBar.style.display = "flex"; document.body.classList.add("audio");
+    this.load(m, d.ffmpeg ? d.playback.mode : "direct", 0);
+    this.highlight();
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({title: m.title, artist: m.artist || "", album: m.album || "",
+        artwork: [{src: `/api/media/${m.id}/thumb?poster=true`}]});
+      navigator.mediaSession.setActionHandler("nexttrack", () => this.go(1));
+      navigator.mediaSession.setActionHandler("previoustrack", () => this.go(-1));
+    }
+  }
+  go(delta) { this.i += delta; if (this.i < 0) this.i = 0; if (this.i >= this.queue.length) return this.stop(); this.start(); }
+  highlight() {
+    const id = this.queue[this.i]?.id;
+    document.querySelectorAll(".item[data-i]").forEach(el => el.classList.toggle("playing", +el.dataset.id === id && !!this.media));
+  }
+  stop() { if (this.media) super.stop(); audioBar.style.display = "none"; document.body.classList.remove("audio"); this.highlight(); }
+})();
+
+/* ---------- keyboard ---------- */
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
+  if (playerEl.style.display === "block") {
+    const k = e.key;
+    if (k === " " || k === "k") vt.toggle();
+    else if (k === "ArrowLeft") vt.seek(vt.position() - 10);
+    else if (k === "ArrowRight") vt.seek(vt.position() + 30);
+    else if (k === "f") vt.r("fs").click();
+    else if (k === "Escape" && !document.fullscreenElement) closePlayer();
+    else return;
+    e.preventDefault(); wake();
+  } else if (e.key === "Escape") closeModal();
+  else if (e.key === "/" ) { e.preventDefault(); $("#search").focus(); }
+});
+window.addEventListener("beforeunload", () => { vt.media && vt.save(); audio.media && audio.save(); });
+
+/* ---------- header ---------- */
+let searchTimer;
+$("#search").addEventListener("input", e => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  searchTimer = setTimeout(() => location.hash = q ? `#/search/${enc(q)}` : "#/", 300);
+});
+let wasScanning = false;
+async function pollStatus() {
+  try {
+    const s = await api("/api/status");
+    $("#scanning").style.display = s.scanning ? "inline" : "none";
+    if (wasScanning && !s.scanning) { libCache.clear(); await loadLibraries(); if (!current) route(); }
+    wasScanning = s.scanning;
+  } catch {}
+  setTimeout(pollStatus, wasScanning ? 2000 : 15000);
+}
+$("#rescan").onclick = async () => { await api("/api/scan", {method: "POST"}); wasScanning = true; $("#scanning").style.display = "inline"; setTimeout(pollStatus, 1000); };
+
+async function loadLibraries() {
+  libraries = await api("/api/libraries");
+  $("#nav").innerHTML = `<a href="#/">Home</a>` + libraries.map(l => `<a href="#/lib/${enc(l.name)}">${esc(l.name)}${l.online ? "" : " ⚠"}</a>`).join("");
+  setActive(location.hash || "#/");
+}
+
+window.addEventListener("hashchange", route);
+loadLibraries().then(route);
+pollStatus();
+</script>
+</body>
+</html>

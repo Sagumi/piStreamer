@@ -1,0 +1,132 @@
+//! Artwork: sidecar images (poster.jpg, cover.jpg, ...) or a frame grabbed by ffmpeg.
+
+use crate::api::ApiError;
+use crate::db::Media;
+use crate::AppState;
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderValue};
+use axum::response::Response;
+use serde::Deserialize;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::Command;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+#[derive(Deserialize)]
+pub struct ThumbQuery {
+    /// Prefer the show / album artwork over the per-file image.
+    #[serde(default)]
+    poster: bool,
+}
+
+const IMG_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+
+fn first_existing(dir: &FsPath, names: &[String]) -> Option<PathBuf> {
+    for name in names {
+        for ext in IMG_EXTS {
+            let p = dir.join(format!("{name}.{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn sidecar(m: &Media, poster: bool) -> Option<PathBuf> {
+    let path = FsPath::new(&m.path);
+    let dir = path.parent()?;
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let generic = s(&["poster", "folder", "cover", "front"]);
+    match m.kind.as_str() {
+        "track" => first_existing(dir, &generic),
+        "episode" | "video" if poster => {
+            // Show posters usually live in the show folder, one level above "Season N".
+            first_existing(dir, &generic).or_else(|| first_existing(dir.parent()?, &generic))
+        }
+        "episode" | "video" => first_existing(dir, &[stem.clone(), format!("{stem}-thumb")]),
+        _ => first_existing(dir, &[stem.clone(), format!("{stem}-poster")])
+            .or_else(|| first_existing(dir, &generic)),
+    }
+}
+
+pub async fn thumb(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Query(q): Query<ThumbQuery>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
+
+    let file = match sidecar(&m, q.poster) {
+        Some(p) => p,
+        None => generate(&st, &m).await.ok_or(ApiError::NotFound)?,
+    };
+    let Ok(mut res) = ServeFile::new(file).oneshot(req).await;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+    Ok(res.map(Body::new))
+}
+
+/// Grabs a frame (video) or the embedded cover (audio), cached on disk.
+async fn generate(st: &AppState, m: &Media) -> Option<PathBuf> {
+    let dir = st.cfg.data_dir.join("thumbs");
+    let out = dir.join(format!("{}-{}.jpg", m.id, m.mtime));
+    let failed = dir.join(format!("{}-{}.none", m.id, m.mtime));
+    if out.is_file() {
+        return Some(out);
+    }
+    if failed.exists() || !st.ffmpeg_ok {
+        return None;
+    }
+
+    // One at a time: a page full of posters must not spawn 50 ffmpegs on a Pi.
+    let _permit = st.thumb_slots.acquire().await.ok()?;
+    if out.is_file() {
+        return Some(out);
+    }
+
+    let mut cmd = Command::new(&st.cfg.transcode.ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+    if m.is_audio() {
+        // Only audio files with embedded cover art have a video stream to grab.
+        if m.video_codec.is_none() && !has_cover_art(&st.cfg.transcode.ffprobe, &m.path).await {
+            let _ = tokio::fs::write(&failed, b"").await;
+            return None;
+        }
+        cmd.arg("-i").arg(&m.path).args(["-an", "-frames:v", "1", "-vf", "scale=300:-2"]);
+    } else {
+        let at = m.duration.map_or(30.0, |d| (d * 0.15).min(300.0));
+        cmd.args(["-ss", &format!("{at:.1}")])
+            .arg("-i")
+            .arg(&m.path)
+            .args(["-frames:v", "1", "-vf", "scale=400:-2"]);
+    }
+    cmd.args(["-q:v", "4"]).arg(&out).kill_on_drop(true);
+
+    let ok = matches!(
+        tokio::time::timeout(Duration::from_secs(30), cmd.status()).await,
+        Ok(Ok(s)) if s.success()
+    ) && out.is_file();
+    if ok {
+        Some(out)
+    } else {
+        let _ = tokio::fs::remove_file(&out).await;
+        let _ = tokio::fs::write(&failed, b"").await;
+        None
+    }
+}
+
+async fn has_cover_art(ffprobe: &str, path: &str) -> bool {
+    let out = Command::new(ffprobe)
+        .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=index", "-of", "csv=p=0"])
+        .arg(path)
+        .kill_on_drop(true)
+        .output();
+    matches!(tokio::time::timeout(Duration::from_secs(10), out).await,
+             Ok(Ok(o)) if o.status.success() && !o.stdout.trim_ascii().is_empty())
+}
