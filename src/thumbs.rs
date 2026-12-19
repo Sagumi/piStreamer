@@ -20,6 +20,9 @@ pub struct ThumbQuery {
     /// Prefer the show / album artwork over the per-file image.
     #[serde(default)]
     poster: bool,
+    /// Landscape artwork for wide (16:9) cards such as "Continue watching".
+    #[serde(default)]
+    wide: bool,
 }
 
 const IMG_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -34,6 +37,15 @@ fn first_existing(dir: &FsPath, names: &[String]) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Landscape images next to a movie: `Movie-fanart.jpg`, `fanart.jpg`, `backdrop.jpg`…
+fn sidecar_wide(m: &Media) -> Option<PathBuf> {
+    let path = FsPath::new(&m.path);
+    let dir = path.parent()?;
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let names = [format!("{stem}-fanart"), format!("{stem}-backdrop"), "fanart".into(), "backdrop".into(), "background".into(), "art".into()];
+    first_existing(dir, &names)
 }
 
 fn sidecar(m: &Media, poster: bool) -> Option<PathBuf> {
@@ -61,6 +73,23 @@ pub async fn thumb(
     req: Request,
 ) -> Result<Response, ApiError> {
     let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
+
+    // Wide cards want landscape art: for a movie that's a fanart/backdrop image you
+    // provided, the TMDB backdrop, or a frame from the film; never the tall poster,
+    // which would be cropped to a strip. (Episode images are already landscape.)
+    if q.wide && m.kind == "movie" {
+        let mut file = sidecar_wide(&m);
+        if file.is_none() {
+            file = metadata::image(&st, m.meta_key.clone(), metadata::Image::Backdrop).await;
+        }
+        if file.is_none() {
+            file = generate(&st, &m).await;
+        }
+        if let Some(f) = file {
+            return serve_image(f, req).await;
+        }
+        // Nothing landscape available: fall through to the poster (the page fits it).
+    }
 
     // 1. Images you put next to your files always win.
     // 2. TMDB artwork: the movie poster, or the show poster for a show card.

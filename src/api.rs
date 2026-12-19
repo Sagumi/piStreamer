@@ -137,7 +137,8 @@ struct Home {
 async fn home(State(st): State<Arc<AppState>>) -> ApiResult<Home> {
     let continue_watching = query_media(
         &st,
-        "p.watched = 0 AND p.position > 0",
+        // Video only: a half-played song isn't something to "continue watching".
+        "p.watched = 0 AND p.position > 0 AND m.kind != 'track'",
         vec![],
         "ORDER BY p.updated_at DESC LIMIT 20",
     )
