@@ -21,6 +21,24 @@ nav a{padding:.35em .8em;border-radius:8px;color:var(--muted)}
 nav a.active,nav a:hover{color:var(--text);background:var(--panel2)}
 #search{width:min(240px,30vw)}
 #scanning{color:var(--accent);font-size:.85em;display:none}
+.logo{white-space:nowrap}
+#menu{display:none;font-size:1.2rem;line-height:1;padding:.35em .55em}
+/* Desktop: the panel is invisible to layout, its children sit in the header row. */
+#menupanel{display:contents}
+@media(max-width:700px){
+  header{gap:.6rem;padding:.6rem .9rem}
+  #menu{display:block}
+  #scanning{margin-left:auto}
+  #rescan{margin-left:auto}
+  #scanning[style*="inline"]+#rescan{margin-left:0}
+  /* Mobile: libraries and search live in a drop-down panel under the header. */
+  #menupanel{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;gap:.7rem;
+    padding:.8rem .9rem 1rem;background:rgba(15,17,21,.98);border-bottom:1px solid #1f232b;box-shadow:0 12px 24px #0008}
+  header.open #menupanel{display:flex}
+  #menupanel nav{flex-direction:column;gap:.15rem}
+  #menupanel nav a{padding:.7em .8em;font-size:1.05rem}
+  #search{width:100%;font-size:16px} /* 16px stops iOS zooming into the field */
+}
 main{padding:1.2rem;max-width:1500px;margin:0 auto}
 h2{font-size:1.15rem;margin:1.4rem 0 .7rem}
 h1{margin:.2rem 0 1rem;font-size:1.6rem}
@@ -96,10 +114,13 @@ body.audio main{padding-bottom:6rem}
 </head>
 <body>
 <header>
+  <button id="menu" aria-label="Menu" aria-expanded="false" aria-controls="menupanel">☰</button>
   <a class="logo" href="#/"><b>▶</b> PiStream</a>
-  <nav id="nav"></nav>
+  <div id="menupanel">
+    <nav id="nav"></nav>
+    <input id="search" type="search" placeholder="Search…">
+  </div>
   <span id="scanning">● scanning…</span>
-  <input id="search" type="search" placeholder="Search…">
   <button id="rescan" title="Rescan libraries">⟳</button>
 </header>
 <main id="view"></main>
@@ -636,7 +657,7 @@ document.addEventListener("keydown", e => {
     else if (k === "Escape" && !document.fullscreenElement) closePlayer();
     else return;
     e.preventDefault(); wake();
-  } else if (e.key === "Escape") closeModal();
+  } else if (e.key === "Escape") { closeModal(); setMenu(false); }
   else if (e.key === "/" ) { e.preventDefault(); $("#search").focus(); }
 });
 window.addEventListener("pagehide", () => {
@@ -669,6 +690,18 @@ async function loadLibraries() {
   $("#nav").innerHTML = `<a href="#/">Home</a>` + libraries.map(l => `<a href="#/lib/${enc(l.name)}">${esc(l.name)}${l.online ? "" : " ⚠"}</a>`).join("");
   setActive(location.hash || "#/");
 }
+
+/* ---------- mobile menu ---------- */
+const header = $("header"), menuBtn = $("#menu");
+function setMenu(open) {
+  header.classList.toggle("open", open);
+  menuBtn.setAttribute("aria-expanded", open);
+  menuBtn.textContent = open ? "✕" : "☰";
+}
+menuBtn.onclick = () => setMenu(!header.classList.contains("open"));
+document.addEventListener("click", e => { if (!header.contains(e.target)) setMenu(false); });
+$("#nav").addEventListener("click", e => { if (e.target.closest("a")) setMenu(false); });
+$("#search").addEventListener("keydown", e => { if (e.key === "Enter") { e.target.blur(); setMenu(false); } });
 
 window.addEventListener("hashchange", route);
 loadLibraries().then(route);
