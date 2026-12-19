@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PiStream</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23e5a00d'/><path d='M12 9l12 7-12 7z' fill='%23111'/></svg>">
 <style>
@@ -90,26 +90,57 @@ footer a{text-decoration:underline}
 /* video player */
 #player{position:fixed;inset:0;background:#000;z-index:30;display:none}
 #player video{width:100%;height:100%;object-fit:contain;background:#000}
-#player .top,#player .controls{position:absolute;left:0;right:0;padding:1rem 1.2rem;transition:opacity .25s}
-#player .top{top:0;background:linear-gradient(#000c,transparent);display:flex;gap:1rem;align-items:center}
-#player .top .title{flex:1;font-weight:600;font-size:1.1rem}
-#player .controls{bottom:0;background:linear-gradient(transparent,#000d)}
+/* Padding keeps controls clear of the iPhone notch / home indicator (viewport-fit=cover). */
+#player .top,#player .controls{position:absolute;left:0;right:0;transition:opacity .25s;
+  padding-left:max(1rem,env(safe-area-inset-left));padding-right:max(1rem,env(safe-area-inset-right))}
+#player .top{top:0;padding-top:max(.8rem,env(safe-area-inset-top));padding-bottom:1.2rem;background:linear-gradient(#000c,transparent);display:flex;gap:.8rem;align-items:center}
+#player .top .title{flex:1;min-width:0;font-weight:600;font-size:1.05rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#player .controls{bottom:0;padding-top:1.5rem;padding-bottom:max(.6rem,env(safe-area-inset-bottom));background:linear-gradient(transparent,#000d);display:flex;flex-direction:column;gap:.15rem}
+#player .seekrow .seek{min-width:0}
+#player .btnrow{gap:.4rem}
+.ctl .grow{flex:1}
+.settings{position:absolute;bottom:100%;right:max(1rem,env(safe-area-inset-right));background:rgba(22,24,30,.96);border:1px solid #2c313c;border-radius:12px;padding:.8rem .9rem;display:flex;flex-direction:column;gap:.7rem;min-width:min(260px,calc(100vw - 2rem))}
+.settings[hidden]{display:none}
+.settings label{display:flex;justify-content:space-between;align-items:center;gap:1rem;font-size:.9em;color:#ccc}
+.settings select{max-width:60%;font-size:.95em}
 #player.idle .top,#player.idle .controls{opacity:0}
 #player.idle{cursor:none}
-#player .msg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#000a;padding:.7rem 1.1rem;border-radius:10px;display:none;text-align:center}
+#player .msg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#000a;padding:.7rem 1.1rem;border-radius:10px;display:none;text-align:center;pointer-events:none}
+/* No double-tap-to-zoom on the video: double taps seek. */
+#player video{touch-action:manipulation}
+.skip svg{width:1.55em;height:1.55em;display:block}
+/* YouTube-style double-tap feedback: a soft half-circle on the tapped side. */
+.seekfx{position:absolute;top:12%;bottom:12%;width:38%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.3rem;
+  pointer-events:none;opacity:0;transition:opacity .35s;font-weight:700;font-size:.95rem;text-shadow:0 1px 3px #000}
+.seekfx[data-side="-1"]{left:0;border-radius:0 50% 50% 0/0 50% 50% 0;background:radial-gradient(circle at 0 50%,#fff2,transparent 70%)}
+.seekfx[data-side="1"]{right:0;border-radius:50% 0 0 50%/50% 0 0 50%;background:radial-gradient(circle at 100% 50%,#fff2,transparent 70%)}
+.seekfx.on{opacity:1;transition:opacity .08s}
+.seekfx .ic svg{width:2.6rem;height:2.6rem;filter:drop-shadow(0 1px 3px #000)}
 .ctl{display:flex;gap:.7rem;align-items:center}
 .ctl button{background:none;border:0;font-size:1.25rem;padding:.2em .35em;line-height:1}
 .ctl .time{font-variant-numeric:tabular-nums;font-size:.85em;color:#ccc;white-space:nowrap}
 .ctl select{font-size:.8em;padding:.2em .4em}
 .seek{flex:1;accent-color:var(--accent);cursor:pointer}
 .vol{width:80px;accent-color:var(--accent)}
+/* Touch screens: 44px tap targets. */
+@media(pointer:coarse){.ctl button{min-width:44px;min-height:44px;font-size:1.35rem}}
+/* Phones control volume with hardware buttons (iOS ignores page volume). */
+@media(max-width:600px){#player .vol{display:none}}
 /* audio bar */
-#audiobar{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid #2a2f39;padding:.55rem 1rem;z-index:15;display:none;gap:1rem;align-items:center}
+#audiobar{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid #2a2f39;padding:.55rem 1rem max(.55rem,env(safe-area-inset-bottom));z-index:15;display:none;gap:1rem;align-items:center}
 #audiobar img{width:46px;height:46px;border-radius:6px;object-fit:cover;background:var(--panel2)}
 #audiobar .info{width:220px;min-width:0}
 #audiobar .info div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body.audio main{padding-bottom:6rem}
-@media(max-width:700px){#audiobar .info{width:110px}.vol{display:none}}
+/* Narrow: track info + buttons on the first line, the seek bar on its own line below. */
+@media(max-width:700px){
+  #audiobar{flex-wrap:wrap;row-gap:.25rem;column-gap:.4rem;padding-left:max(.7rem,env(safe-area-inset-left));padding-right:max(.7rem,env(safe-area-inset-right))}
+  #audiobar::before{content:"";order:9;flex-basis:100%}
+  #audiobar .info{flex:1;width:auto}
+  #audiobar [data-r=cur]{order:10}#audiobar .seek{order:11;min-width:0}#audiobar [data-r=dur]{order:12}
+  .vol{display:none}
+  body.audio main{padding-bottom:8.5rem}
+}
 </style>
 </head>
 <body>
@@ -131,19 +162,29 @@ body.audio main{padding-bottom:6rem}
 <div id="player">
   <video playsinline></video>
   <div class="msg"></div>
+  <div class="seekfx" data-side="-1" aria-hidden="true"><div class="ic"></div><span></span></div>
+  <div class="seekfx" data-side="1" aria-hidden="true"><div class="ic"></div><span></span></div>
   <div class="top"><button data-r="close" title="Close (Esc)">✕</button><div class="title"></div></div>
-  <div class="controls ctl">
-    <button data-r="play" title="Play/pause (Space)">▶</button>
-    <button data-r="back" title="Back 10s (←)">↺</button>
-    <button data-r="fwd" title="Forward 30s (→)">↻</button>
-    <span class="time" data-r="cur">0:00</span>
-    <input class="seek" data-r="seek" type="range" min="0" max="1000" value="0" step="1">
-    <span class="time" data-r="dur">0:00</span>
-    <select data-r="subs" title="Subtitles"></select>
-    <select data-r="mode" title="Playback mode"></select>
-    <button data-r="next" title="Next episode">⏭</button>
-    <input class="vol" data-r="vol" type="range" min="0" max="1" step="0.05" value="1">
-    <button data-r="fs" title="Fullscreen (F)">⛶</button>
+  <div class="controls">
+    <div class="ctl seekrow">
+      <span class="time" data-r="cur">0:00</span>
+      <input class="seek" data-r="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <span class="time" data-r="dur">0:00</span>
+    </div>
+    <div class="ctl btnrow">
+      <button data-r="play" title="Play/pause (Space)">▶</button>
+      <button data-r="back" title="Back 10s (←)" aria-label="Back 10 seconds" class="skip"></button>
+      <button data-r="fwd" title="Forward 30s (→)" aria-label="Forward 30 seconds" class="skip"></button>
+      <button data-r="next" title="Next episode">⏭</button>
+      <input class="vol" data-r="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+      <span class="grow"></span>
+      <button data-r="settings" title="Subtitles &amp; playback" aria-expanded="false">⚙</button>
+      <button data-r="fs" title="Fullscreen (F)">⛶</button>
+    </div>
+    <div class="settings" data-r="panel" hidden>
+      <label data-r="subsrow">Subtitles <select data-r="subs"></select></label>
+      <label>Playback <select data-r="mode"></select></label>
+    </div>
   </div>
 </div>
 
@@ -514,6 +555,7 @@ const msg = (t, ms = 2500) => {
 };
 
 async function playVideo(id, detail, startAt) {
+  cancelSkip();
   audio.stop();
   const d = detail || await api(`/api/media/${id}`);
   current = d;
@@ -527,7 +569,7 @@ async function playVideo(id, detail, startAt) {
   modeSel.onchange = () => vt.load(m, modeSel.value, vt.position());
   const subSel = vt.r("subs");
   subSel.innerHTML = `<option value="">Subtitles off</option>` + d.subtitles.map(s => `<option value="${s.index}">${esc(s.label)}</option>`).join("");
-  subSel.style.display = d.subtitles.length ? "" : "none";
+  vt.r("subsrow").style.display = d.subtitles.length ? "" : "none";
   subSel.value = localStorage.subsOn && d.subtitles.length ? "0" : "";
   subSel.onchange = () => { localStorage.subsOn = subSel.value ? "1" : ""; applySubs(); };
   vt.r("next").style.display = d.next ? "" : "none";
@@ -550,6 +592,8 @@ function applySubs() {
   tr.track.mode = "showing";
 }
 function closePlayer() {
+  cancelSkip();
+  setSettings(false);
   vt.stop();
   playerEl.style.display = "none";
   document.body.style.overflow = "";
@@ -557,16 +601,95 @@ function closePlayer() {
   current = null; libCache.clear(); route();
 }
 vt.r("close").onclick = closePlayer;
-vt.r("back").onclick = () => vt.seek(vt.position() - 10);
-vt.r("fwd").onclick = () => vt.seek(vt.position() + 30);
+/* ---------- skip back / forward ---------- */
+const SKIP = {"-1": 10, "1": 30};
+// A round arrow with the number of seconds inside. Forward is the mirror image.
+function skipIcon(side) {
+  const flip = side > 0 ? ' transform="matrix(-1 0 0 1 24 0)"' : "";
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><g${flip} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 4.5a8 8 0 1 1-7.2 4.5"/><path d="M12.6 1.8 9.4 4.5l3.2 2.7"/></g>
+    <text x="12" y="16.1" text-anchor="middle" font-size="7.6" font-weight="700" font-family="system-ui,sans-serif" fill="currentColor">${SKIP[side]}</text></svg>`;
+}
+vt.r("back").innerHTML = skipIcon(-1);
+vt.r("fwd").innerHTML = skipIcon(1);
+document.querySelectorAll(".seekfx").forEach(fx => $(".ic", fx).innerHTML = skipIcon(+fx.dataset.side));
+
+// Taps, buttons and arrow keys all go through here. Repeated skips add up
+// (−10, −20, …). For remux/transcode the jump happens once the taps stop, so
+// ffmpeg on the Pi restarts once instead of once per tap; direct play jumps at once.
+let skipSide = 0, skipTotal = 0, skipTimer, fxTimer;
+function skip(side) {
+  if (!vt.media) return;
+  if (skipSide && side !== skipSide) flushSkip(); // changed direction: apply what's pending
+  skipSide = side;
+  skipTotal += SKIP[side];
+  if (vt.mode === "direct") vt.seek(vt.position() + side * SKIP[side]);
+  clearTimeout(skipTimer);
+  skipTimer = setTimeout(flushSkip, vt.mode === "direct" ? 700 : 650);
+  const fx = $(`.seekfx[data-side="${side}"]`, playerEl);
+  document.querySelectorAll(".seekfx").forEach(f => f.classList.toggle("on", f === fx));
+  $("span", fx).textContent = `${side < 0 ? "−" : "+"}${skipTotal}s`;
+  clearTimeout(fxTimer);
+  fxTimer = setTimeout(() => fx.classList.remove("on"), 700);
+}
+function flushSkip() {
+  clearTimeout(skipTimer);
+  if (skipSide && vt.media && vt.mode !== "direct") vt.seek(vt.position() + skipSide * skipTotal);
+  skipSide = 0; skipTotal = 0;
+}
+// Drop a pending jump (player closed, or another video started).
+function cancelSkip() { clearTimeout(skipTimer); skipSide = 0; skipTotal = 0; }
+vt.r("back").onclick = () => skip(-1);
+vt.r("fwd").onclick = () => skip(1);
 vt.r("fs").onclick = () => {
   if (document.fullscreenElement) document.exitFullscreen();
   else if (playerEl.requestFullscreen) playerEl.requestFullscreen();
   else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); // iPhone: native player only
 };
 vt.r("next").onclick = () => { if (current?.next) { vt.save(); playVideo(current.next); } };
-video.addEventListener("click", () => vt.toggle());
-video.addEventListener("dblclick", () => vt.r("fs").click());
+// On touch screens the first tap only brings the hidden controls back.
+// Mouse: click = play/pause, double-click = fullscreen.
+// Touch (like YouTube): tap = show/hide controls; double tap on the left/right
+// third = back 10s / forward 30s, and each further tap on that side adds more;
+// double tap in the middle = play/pause.
+let tapWhileIdle = false, pointerType = "mouse", lastTap = {t: 0, side: null}, singleTapTimer;
+playerEl.addEventListener("pointerdown", e => { pointerType = e.pointerType; tapWhileIdle = playerEl.classList.contains("idle"); }, true);
+video.addEventListener("click", e => {
+  if (pointerType === "mouse") {
+    if (tapWhileIdle) { tapWhileIdle = false; return wake(); }
+    return vt.toggle();
+  }
+  const x = e.clientX / video.clientWidth;
+  const side = x < 1 / 3 ? -1 : x > 2 / 3 ? 1 : 0;
+  const now = performance.now();
+  // Already skipping on this side: every tap adds another skip.
+  if (side && side === skipSide && now - lastTap.t < 900) {
+    lastTap = {t: now, side}; clearTimeout(singleTapTimer); return skip(side);
+  }
+  if (now - lastTap.t < 300 && side === lastTap.side) { // double tap
+    clearTimeout(singleTapTimer);
+    lastTap = {t: now, side};
+    if (side) skip(side); else { vt.toggle(); wake(); }
+    return;
+  }
+  lastTap = {t: now, side};
+  const wasIdle = tapWhileIdle;
+  // Wait to see whether a second tap follows before acting on a single one.
+  clearTimeout(singleTapTimer);
+  singleTapTimer = setTimeout(() => {
+    if (wasIdle || video.paused) wake();
+    else { clearTimeout(idleTimer); playerEl.classList.add("idle"); }
+  }, 300);
+});
+const settingsBtn = vt.r("settings"), settingsPanel = vt.r("panel");
+function setSettings(open) {
+  settingsPanel.hidden = !open;
+  settingsBtn.setAttribute("aria-expanded", open);
+  if (open) wake();
+}
+settingsBtn.onclick = e => { e.stopPropagation(); setSettings(settingsPanel.hidden); };
+playerEl.addEventListener("click", e => { if (!settingsPanel.hidden && !settingsPanel.contains(e.target) && e.target !== settingsBtn) setSettings(false); });
+video.addEventListener("dblclick", () => { if (pointerType === "mouse") vt.r("fs").click(); });
 video.addEventListener("waiting", () => msg("Buffering…", 0));
 video.addEventListener("playing", () => msg(""));
 // Allow another automatic retry only once playback has really progressed.
@@ -600,7 +723,7 @@ let idleTimer;
 function wake() {
   playerEl.classList.remove("idle");
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => { if (!video.paused) playerEl.classList.add("idle"); }, 3000);
+  idleTimer = setTimeout(() => { if (!video.paused && settingsPanel.hidden) playerEl.classList.add("idle"); }, 3000);
 }
 playerEl.addEventListener("mousemove", wake);
 playerEl.addEventListener("touchstart", wake, {passive: true});
@@ -624,7 +747,10 @@ const audio = new (class extends Transport {
     if (!t) return this.stop();
     const d = await api(`/api/media/${t.id}`);
     const m = d.media;
-    $("img", audioBar).src = `/api/media/${m.id}/thumb?poster=true`;
+    const art = $("img", audioBar);
+    // No cover art: show the plain tile instead of a broken-image icon.
+    art.onerror = () => { art.onerror = null; art.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"; };
+    art.src = `/api/media/${m.id}/thumb?poster=true`;
     $(".t", audioBar).textContent = m.title;
     $(".s", audioBar).textContent = [m.artist, m.album].filter(Boolean).join(" — ");
     audioBar.style.display = "flex"; document.body.classList.add("audio");
@@ -651,8 +777,8 @@ document.addEventListener("keydown", e => {
   if (playerEl.style.display === "block") {
     const k = e.key;
     if (k === " " || k === "k") vt.toggle();
-    else if (k === "ArrowLeft") vt.seek(vt.position() - 10);
-    else if (k === "ArrowRight") vt.seek(vt.position() + 30);
+    else if (k === "ArrowLeft") skip(-1);
+    else if (k === "ArrowRight") skip(1);
     else if (k === "f") vt.r("fs").click();
     else if (k === "Escape" && !document.fullscreenElement) closePlayer();
     else return;
