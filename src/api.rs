@@ -1,5 +1,5 @@
 use crate::db::{now, Media, MEDIA_COLS, MEDIA_FROM};
-use crate::{auth, stream, subs, thumbs, AppState};
+use crate::{auth, hls, stream, subs, thumbs, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -25,7 +25,12 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/media/{id}/direct", get(stream::direct))
         .route("/api/media/{id}/stream", get(stream::stream))
         .route("/api/media/{id}/keyframe", get(stream::keyframe))
+        .route("/api/media/{id}/hls", post(hls::create))
+        .route("/api/hls/{sid}/index.m3u8", get(hls::playlist))
+        .route("/api/hls/{sid}/stop", post(hls::stop))
+        .route("/api/hls/{sid}/{file}", get(hls::segment))
         .route("/api/media/{id}/thumb", get(thumbs::thumb))
+        .route("/api/media/{id}/backdrop", get(thumbs::backdrop))
         .route("/api/media/{id}/subtitles/{idx}", get(subs::serve))
         .route("/api/media/{id}/progress", put(set_progress))
         .route("/api/scan", post(scan))
@@ -73,6 +78,7 @@ async fn status(State(st): State<Arc<AppState>>) -> ApiResult<Value> {
         "ffmpeg": st.ffmpeg_ok,
         "ffprobe": st.ffprobe_ok,
         "encoder": st.cfg.transcode.video_encoder,
+        "tmdb": st.tmdb.is_some(),
     })))
 }
 
@@ -153,7 +159,8 @@ async fn list_media(State(st): State<Arc<AppState>>, Query(q): Query<ListQuery>)
         (lib, Some(search)) => {
             let like = format!("%{}%", search.trim().replace('%', "\\%").replace('_', "\\_"));
             let cond = "(m.title LIKE ?1 ESCAPE '\\' OR m.show LIKE ?1 ESCAPE '\\' \
-                        OR m.artist LIKE ?1 ESCAPE '\\' OR m.album LIKE ?1 ESCAPE '\\') \
+                        OR m.artist LIKE ?1 ESCAPE '\\' OR m.album LIKE ?1 ESCAPE '\\' \
+                        OR d.title LIKE ?1 ESCAPE '\\') \
                         AND (?2 = '' OR m.library = ?2)";
             let mut items = query_media(&st, cond, vec![like, lib.unwrap_or_default()], "ORDER BY m.title COLLATE NOCASE LIMIT 300").await?;
             items.truncate(300);
@@ -185,11 +192,13 @@ async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> A
         vec![]
     };
     let next = siblings.iter().position(|&x| x == id).and_then(|i| siblings.get(i + 1)).copied();
+    let meta = crate::metadata::get(&st, m.meta_key.clone()).await?;
     Ok(Json(json!({
         "media": m,
         "playback": decision,
         "subtitles": subtitles,
         "next": next,
+        "meta": meta,
         "ffmpeg": st.ffmpeg_ok,
     })))
 }

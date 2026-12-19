@@ -32,6 +32,19 @@ CREATE TABLE IF NOT EXISTS media (
 CREATE INDEX IF NOT EXISTS media_library ON media(library);
 CREATE INDEX IF NOT EXISTS media_added ON media(added_at);
 
+CREATE TABLE IF NOT EXISTS metadata (
+    key           TEXT PRIMARY KEY,     -- media.meta_key
+    tmdb_id       INTEGER,              -- NULL: looked up, not found
+    media_type    TEXT,                 -- movie | tv
+    title         TEXT,
+    overview      TEXT,
+    year          INTEGER,
+    rating        REAL,
+    poster_path   TEXT,
+    backdrop_path TEXT,
+    fetched_at    INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS progress (
     media_id   INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
     position   REAL NOT NULL,
@@ -52,6 +65,16 @@ impl Db {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
         )?;
         conn.execute_batch(SCHEMA)?;
+        // Added after the first release: which movie/show a file belongs to, for TMDB.
+        let has_meta_key = conn
+            .prepare("SELECT 1 FROM pragma_table_info('media') WHERE name = 'meta_key'")?
+            .exists([])?;
+        if !has_meta_key {
+            conn.execute_batch(
+                "ALTER TABLE media ADD COLUMN meta_key TEXT; \
+                 CREATE INDEX IF NOT EXISTS media_meta_key ON media(meta_key);",
+            )?;
+        }
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -106,12 +129,18 @@ pub struct Media {
     pub added_at: i64,
     pub position: Option<f64>,
     pub watched: bool,
+    #[serde(skip)]
+    pub meta_key: Option<String>,
+    /// Matched TMDB title/year (for an episode: the show's).
+    pub tmdb_title: Option<String>,
+    pub tmdb_year: Option<i64>,
 }
 
 pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, m.title, m.show, m.season, \
     m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
-    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched";
-pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id";
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year";
+pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id \
+    LEFT JOIN metadata d ON d.key = m.meta_key AND d.tmdb_id IS NOT NULL";
 
 impl Media {
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
@@ -145,6 +174,9 @@ impl Media {
             added_at: r.get(20)?,
             position: r.get(21)?,
             watched: r.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0,
+            meta_key: r.get(23)?,
+            tmdb_title: r.get(24)?,
+            tmdb_year: r.get(25)?,
         })
     }
 

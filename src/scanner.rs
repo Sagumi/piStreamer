@@ -106,7 +106,7 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
                             tx.execute(
                                 "UPDATE media SET kind=?2, title=?3, show=?4, season=?5, episode=?6, \
                                  artist=?7, album=?8, track=?9, year=?10, size=?11, mtime=?12, \
-                                 container=?13, probed=0 WHERE id=?1",
+                                 container=?13, probed=0, meta_key=NULL WHERE id=?1",
                                 params![id, p.kind, p.title, p.show, p.season, p.episode, p.artist,
                                         p.album, p.track, p.year, f.size, f.mtime, ext],
                             )?;
@@ -138,11 +138,35 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
         }
     }
 
+    assign_meta_keys(&state).await?;
     if state.ffprobe_ok {
         probe_pending(&state).await?;
     }
+    if let Err(e) = crate::metadata::fetch_pending(&state).await {
+        warn!("metadata: {e:#}");
+    }
     info!("scan finished in {:.1}s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// Gives every new or changed movie/episode the key that links it to online metadata.
+async fn assign_meta_keys(state: &AppState) -> Result<()> {
+    state
+        .db
+        .call(|c| {
+            let rows: Vec<(i64, String, String, Option<String>, Option<i64>, String)> = c
+                .prepare("SELECT id, kind, title, show, year, path FROM media WHERE meta_key IS NULL AND kind != 'track'")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let tx = c.transaction()?;
+            for (id, kind, title, show, year, path) in rows {
+                let key = naming::meta_key(&kind, &title, show.as_deref(), year, std::path::Path::new(&path));
+                tx.execute("UPDATE media SET meta_key = ?2 WHERE id = ?1", params![id, key])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
 }
 
 async fn probe_pending(state: &AppState) -> Result<()> {

@@ -9,11 +9,14 @@ comfortably on a Raspberry Pi. It's one binary with the web UI built in.
   **remuxes** (copies the video and converts audio to AAC: cheap, works on any Pi) or fully
   **transcodes** (uses the Pi 4 hardware H.264 encoder if you enable it). It falls back
   automatically if direct play fails.
+- **Safari, iPhone and iPad**: remuxed and transcoded streams are sent as **HLS**. On Apple
+  devices, HEVC files are remuxed instead of transcoded, because the device decodes HEVC itself.
 - **Resume**: picks up where you stopped, with Continue watching, Recently added, watched marks
   and auto-play of the next episode.
 - **Subtitles**: `.srt` and `.vtt` files next to the video (`Movie.en.srt`), converted on the fly.
-- **Artwork**: `poster.jpg`, `folder.jpg` and `cover.jpg` next to your files, embedded album art,
-  or a frame grabbed by ffmpeg (cached).
+- **Posters and info**: optional [TMDB](https://www.themoviedb.org) support adds posters,
+  backgrounds, plots and ratings. Your own `poster.jpg`, `folder.jpg` or `cover.jpg` always wins.
+  Without TMDB, a representative video frame is used (embedded art for music).
 - **Music player**: album queue, plus media keys and lock-screen controls through the Media Session API.
 - **Optional login** (HTTP Basic auth). SQLite database. Rescans every N minutes or on demand.
 - Doesn't wipe a library if its USB drive isn't mounted.
@@ -82,6 +85,31 @@ Music/
 A `kind = "mixed"` library guesses per file: audio becomes tracks, `SxxEyy` names become
 episodes, and everything else becomes a movie.
 
+## Posters and metadata (TMDB)
+
+1. Create a free account at [themoviedb.org](https://www.themoviedb.org) and copy your key from
+   [Settings → API](https://www.themoviedb.org/settings/api). Either the "API Key" or the
+   "API Read Access Token" works.
+2. Put it in `config.toml`:
+   ```toml
+   [metadata]
+   tmdb_api_key = "your key"
+   language = "en-US"   # titles and plots in this language
+   ```
+3. Restart. After the next scan, each movie and show is looked up once.
+
+How it works:
+- **Privacy**: movie and show titles (with years) are sent to TMDB. Nothing is sent without a key.
+- **Caching**: results are stored in the database, including "not found" (retried after 30 days).
+  Images are downloaded the first time they're shown and kept in `data_dir/meta/`, so they keep
+  working offline. If TMDB can't be reached, PiStream retries after the next scan.
+- **Wrong match**: add the TMDB id to the folder name (it's in the movie's TMDB URL), e.g.
+  `Dredd (2012) {tmdb-49049}/`. `[tmdbid-49049]` also works, the convention Plex and Jellyfin use.
+  This works for show folders too.
+- **Which image is used**: your own image file first, then the TMDB poster, then a video frame.
+  Episodes keep a frame from the episode itself; show cards use the show poster.
+- **Attribution**: when TMDB is enabled, the page footer shows the notice TMDB's terms require.
+
 ## Raspberry Pi performance notes
 
 | File | What happens | Pi 4 | Pi 5 |
@@ -95,6 +123,21 @@ episodes, and everything else becomes a movie.
 - Best experience: keep your library in H.264 (or convert HEVC files once ahead of time) so
   everything plays directly or remuxes.
 - Keep `data_dir` on the SD card or SSD. Media can live on a USB drive or NAS mount.
+
+### How streaming works
+
+- **Chrome, Firefox, Edge**: remux and transcode go out as one continuous fragmented-MP4 stream.
+  Seeking restarts ffmpeg at the new position.
+- **Safari, iOS, and any browser that plays HLS natively** (recent Chrome does too): ffmpeg writes
+  4-second HLS segments into `data_dir/hls/<session>/`.
+  - ffmpeg is paused once it gets about a minute ahead of the player, and resumed when the player
+    catches up. A remux therefore never copies a whole movie onto the SD card.
+  - Segments the player has passed are deleted.
+  - A seek replaces the session, closing the player stops it, and abandoned sessions are removed
+    after 3 minutes.
+  - Playback starts once about 12 seconds are ready. For a full transcode on a Pi this is the
+    startup delay.
+  - To force HLS on or off in a browser, run `localStorage.hls = "1"` (or `"0"`) in its console.
 
 You can force a mode in the player (the dropdown next to subtitles). The file info in the detail
 view explains why a mode was chosen.
@@ -125,16 +168,24 @@ good alternatives.
 | GET | `/api/media/{id}/direct` | original file (supports Range) |
 | GET | `/api/media/{id}/stream?mode=remux\|transcode&start=SECS` | fragmented MP4 from ffmpeg |
 | GET | `/api/media/{id}/subtitles/{n}?offset=SECS` | WebVTT |
-| GET | `/api/media/{id}/thumb[?poster=true]` | artwork |
+| GET | `/api/media/{id}/thumb[?poster=true]` | artwork (local file, TMDB poster or video frame) |
+| GET | `/api/media/{id}/backdrop` | TMDB background image (404 if none) |
+| GET | `/api/media/{id}/keyframe?t=SECS` | keyframe at or before `t` (exact start for remux seeks) |
+| POST | `/api/media/{id}/hls?mode=remux\|transcode&start=SECS[&replace=SID]` | start an HLS session → `{session, playlist}` |
+| GET | `/api/hls/{sid}/index.m3u8`, `/api/hls/{sid}/{segment}` | HLS playlist and segments (the session id acts as the key; no login needed) |
+| POST | `/api/hls/{sid}/stop` | end an HLS session |
 | PUT | `/api/media/{id}/progress` | `{"position": s, "duration": s, "watched": bool}` |
 | POST | `/api/scan` | start a rescan |
 
 ## Known limitations / roadmap
 
-- **Safari / iOS** need HLS for remuxed and transcoded streams; those currently play only in
-  Chrome, Firefox and Edge. Direct play works everywhere. HLS output is the next big item.
+- **iPhone fullscreen** uses the native iOS player, so its scrubber only covers the part of
+  the stream ffmpeg has already produced. Use the PiStream controls to jump further.
+- **Basic auth on iOS**: HLS doesn't need it, but direct play on an iPhone or iPad with login
+  enabled is untested. If it fails, the player falls back to HLS remux.
 - Embedded subtitles (inside MKV) aren't extracted yet; only sidecar files are used.
-- No online metadata (TMDB posters and plots) and no multi-user profiles yet.
+- TMDB fills in movies and shows only. There are no per-episode titles or stills, no cast, and
+  nothing for music. There are no multi-user profiles yet.
 - No DLNA or Chromecast.
 
 ## Development

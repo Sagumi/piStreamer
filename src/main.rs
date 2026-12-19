@@ -2,6 +2,8 @@ mod api;
 mod auth;
 mod config;
 mod db;
+mod hls;
+mod metadata;
 mod naming;
 mod probe;
 mod scanner;
@@ -29,6 +31,8 @@ pub struct AppState {
     pub thumb_slots: Semaphore,
     pub scanning: AtomicBool,
     pub scan_requested: Notify,
+    pub hls: Arc<hls::HlsManager>,
+    pub tmdb: Option<metadata::Tmdb>,
 }
 
 async fn tool_works(bin: &str) -> bool {
@@ -70,12 +74,24 @@ async fn main() -> Result<()> {
         warn!("ffprobe not found: codecs/durations will not be detected");
     }
 
+    // reqwest uses rustls. The "ring" backend cross-compiles to the Pi without CMake
+    // (unlike aws-lc-rs); it lacks post-quantum key exchange, which is fine for
+    // fetching public movie metadata.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tmdb = metadata::Tmdb::new(&cfg.metadata)?;
+    if tmdb.is_some() {
+        info!("TMDB metadata enabled");
+    }
+
     let state = Arc::new(AppState {
+        tmdb,
         transcode_slots: Arc::new(Semaphore::new(cfg.transcode.max_transcodes.max(1))),
         remux_slots: Arc::new(Semaphore::new(cfg.transcode.max_remuxes.max(1))),
         thumb_slots: Semaphore::new(1),
         scanning: AtomicBool::new(false),
         scan_requested: Notify::new(),
+        hls: Arc::new(hls::HlsManager::new(cfg.data_dir.join("hls"))),
         ffmpeg_ok,
         ffprobe_ok,
         db,
@@ -101,10 +117,13 @@ async fn main() -> Result<()> {
         }
     });
 
+    tokio::spawn(state.hls.clone().reap_forever());
+
     let listener = tokio::net::TcpListener::bind(&state.cfg.bind)
         .await
         .with_context(|| format!("cannot listen on {}", state.cfg.bind))?;
     info!("PiStream listening on http://{}", state.cfg.bind);
+    let hls = state.hls.clone();
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(async {
             let ctrl_c = tokio::signal::ctrl_c();
@@ -119,5 +138,8 @@ async fn main() -> Result<()> {
             info!("shutting down");
         })
         .await?;
+    hls.stop_all();
+    // Give the session supervisors a moment to kill ffmpeg and delete segments.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     Ok(())
 }

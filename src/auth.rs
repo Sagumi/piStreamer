@@ -15,6 +15,11 @@ pub async fn require(State(st): State<Arc<AppState>>, req: Request, next: Next) 
     let Some(auth) = &st.cfg.auth else {
         return next.run(req).await;
     };
+    // HLS playlists/segments are authorized by their unguessable session id
+    // (sessions can only be created by an authenticated request).
+    if req.uri().path().starts_with("/api/hls/") {
+        return next.run(req).await;
+    }
     let provided = req
         .headers()
         .get(header::AUTHORIZATION)

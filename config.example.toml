@@ -27,6 +27,15 @@ max_transcodes = 1      # full video transcodes at once (CPU heavy)
 max_remuxes = 4         # remux sessions at once (cheap)
 extra_video_args = []
 
+# Posters, plots and ratings from The Movie Database (https://www.themoviedb.org).
+# Get a free key at https://www.themoviedb.org/settings/api (either the "API Key" or the
+# "API Read Access Token" works). Movie and show titles are sent to TMDB to find matches.
+# Leave empty to stay fully offline: local poster.jpg files and video frames are used instead.
+# Wrong match? Add {tmdb-12345} to the folder name (the id from the TMDB URL).
+[metadata]
+tmdb_api_key = ""
+language = "en-US"
+
 # One [[library]] block per folder. kind = "movies" | "shows" | "music" | "mixed"
 [[library]]
 name = "Movies"

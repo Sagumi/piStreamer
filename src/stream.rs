@@ -3,6 +3,7 @@
 
 use crate::api::ApiError;
 use crate::db::Media;
+use crate::config::Transcode;
 use crate::{naming, AppState};
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -148,6 +149,82 @@ pub async fn keyframe(
     Ok(axum::Json(serde_json::json!({ "start": best.unwrap_or(t) })))
 }
 
+pub fn is_audio_only(m: &Media) -> bool {
+    m.is_audio() || m.video_codec.is_none() && m.container.as_deref().is_some_and(naming::is_audio_ext)
+}
+
+/// Waits briefly for a free ffmpeg slot. A seek starts a new session while the old
+/// one is still closing, so failing immediately would be too strict.
+pub async fn acquire_slot(st: &AppState, mode: Mode, audio_only: bool) -> Result<OwnedSemaphorePermit, ApiError> {
+    let sem = if mode == Mode::Remux && !audio_only { &st.remux_slots } else { &st.transcode_slots };
+    tokio::time::timeout(Duration::from_secs(5), sem.clone().acquire_owned())
+        .await
+        .map_err(|_| ApiError::Busy("all transcoding slots are busy; try again shortly".into()))?
+        .map_err(|e| ApiError::Internal(e.into()))
+}
+
+pub fn input_args(start: f64, path: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"].map(String::from).into();
+    if start > 0.0 {
+        args.extend(["-ss".into(), format!("{start:.3}")]);
+    }
+    args.extend(["-i".into(), path.to_string()]);
+    args
+}
+
+/// Stream selection + video codec options for a video file (not audio-only).
+pub fn video_args(tc: &Transcode, m: &Media, mode: Mode, hls: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"].map(String::from).into();
+    if mode == Mode::Remux {
+        args.extend(["-c:v", "copy"].map(String::from));
+        if m.video_codec.as_deref() == Some("hevc") {
+            // Apple devices only accept HEVC tagged as hvc1.
+            args.extend(["-tag:v", "hvc1"].map(String::from));
+        }
+        return args;
+    }
+    let br = tc.video_bitrate_kbps;
+    let h = tc.max_height;
+    args.extend([
+        "-vf".into(),
+        format!("scale=-2:'trunc(min({h},ih)/2)*2',format=yuv420p"),
+        "-c:v".into(),
+        tc.video_encoder.clone(),
+        "-b:v".into(),
+        format!("{br}k"),
+        "-maxrate".into(),
+        format!("{br}k"),
+        "-bufsize".into(),
+        format!("{}k", br * 2),
+        "-g".into(),
+        "60".into(),
+    ]);
+    if tc.video_encoder == "libx264" {
+        args.extend(["-preset", "veryfast", "-profile:v", "main"].map(String::from));
+        if hls {
+            // Clean segment boundaries every HLS_SEGMENT seconds.
+            args.extend(["-force_key_frames".into(), format!("expr:gte(t,n_forced*{})", crate::hls::SEGMENT_SECS)]);
+        }
+    }
+    args.extend(tc.extra_video_args.iter().cloned());
+    args
+}
+
+pub fn log_stderr(child: &mut Child, label: String) -> Arc<std::sync::Mutex<String>> {
+    let last = Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let last = last.clone();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tracing::debug!("ffmpeg {label}: {line}");
+                *last.lock().unwrap() = line;
+            }
+        });
+    }
+    last
+}
+
 pub async fn stream(
     State(st): State<Arc<AppState>>,
     Path(id): Path<i64>,
@@ -157,31 +234,16 @@ pub async fn stream(
         return Err(ApiError::Bad("ffmpeg is not installed on the server".into()));
     }
     let m = load(&st, id).await?;
-    let audio_only = m.is_audio() || m.video_codec.is_none() && m.container.as_deref().is_some_and(naming::is_audio_ext);
+    let audio_only = is_audio_only(&m);
     let mode = match q.mode.unwrap_or(Mode::Transcode) {
         Mode::Direct => Mode::Remux,
         other => other,
     };
     let start = q.start.unwrap_or(0.0).max(0.0);
-
-    let sem = if mode == Mode::Remux && !audio_only { &st.remux_slots } else { &st.transcode_slots };
-    // A seek in the player starts a new request while the old one is still closing,
-    // so wait a little for a slot instead of failing immediately.
-    let permit = tokio::time::timeout(Duration::from_secs(5), sem.clone().acquire_owned())
-        .await
-        .map_err(|_| ApiError::Busy("all transcoding slots are busy; try again shortly".into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let permit = acquire_slot(&st, mode, audio_only).await?;
 
     let tc = &st.cfg.transcode;
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    if start > 0.0 {
-        args.extend(["-ss".into(), format!("{start:.3}")]);
-    }
-    args.extend(["-i".into(), m.path.clone()]);
-
+    let mut args = input_args(start, &m.path);
     let content_type;
     if audio_only {
         content_type = "audio/mpeg";
@@ -191,31 +253,7 @@ pub async fn stream(
         );
     } else {
         content_type = "video/mp4";
-        args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"].map(String::from));
-        if mode == Mode::Remux {
-            args.extend(["-c:v", "copy"].map(String::from));
-        } else {
-            let br = tc.video_bitrate_kbps;
-            let h = tc.max_height;
-            args.extend([
-                "-vf".into(),
-                format!("scale=-2:'trunc(min({h},ih)/2)*2',format=yuv420p"),
-                "-c:v".into(),
-                tc.video_encoder.clone(),
-                "-b:v".into(),
-                format!("{br}k"),
-                "-maxrate".into(),
-                format!("{br}k"),
-                "-bufsize".into(),
-                format!("{}k", br * 2),
-                "-g".into(),
-                "60".into(),
-            ]);
-            if tc.video_encoder == "libx264" {
-                args.extend(["-preset", "veryfast", "-profile:v", "main"].map(String::from));
-            }
-            args.extend(tc.extra_video_args.iter().cloned());
-        }
+        args.extend(video_args(tc, &m, mode, false));
         args.extend(
             [
                 "-c:a", "aac", "-ac", "2", "-b:a", "160k",
@@ -235,15 +273,7 @@ pub async fn stream(
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("failed to start ffmpeg: {e}")))?;
-
-    if let Some(stderr) = child.stderr.take() {
-        tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!("ffmpeg #{id}: {line}");
-            }
-        });
-    }
+    log_stderr(&mut child, format!("#{id}"));
     let stdout = child.stdout.take().expect("piped stdout");
     let body = Body::from_stream(ProcessStream {
         inner: ReaderStream::with_capacity(stdout, 64 * 1024),

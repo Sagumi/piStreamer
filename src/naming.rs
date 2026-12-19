@@ -27,6 +27,9 @@ static JUNK: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+/// `{tmdb-603}`, `[tmdbid-603]`, `(tmdb=603)` in a file or folder name pins the TMDB match.
+static TMDB_HINT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[\[{(]tmdb(?:id)?[-=: ]?(\d+)[\]})]").unwrap());
 static TRACK_NO: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:\d{1,2}[-.])?(\d{1,3})(?:[\s.\-_]+)(.+)$").unwrap());
 static SEASON_DIR: LazyLock<Regex> = LazyLock::new(|| {
@@ -187,6 +190,24 @@ fn parse_track(stem: &str, dirs: &[String]) -> Parsed {
     }
 }
 
+/// Identifies the movie / show this file belongs to, for online metadata.
+/// Every episode of a show shares one key. Music has none.
+pub fn meta_key(kind: &str, title: &str, show: Option<&str>, year: Option<i64>, path: &Path) -> Option<String> {
+    let hint = TMDB_HINT.captures(&path.to_string_lossy()).map(|c| c[1].to_string());
+    let norm = |s: &str| s.trim().to_lowercase().replace('|', " ");
+    match (kind, show) {
+        ("track", _) => None,
+        ("episode" | "video", Some(show)) => Some(match hint {
+            Some(id) => format!("tv|tmdb:{id}"),
+            None => format!("tv|{}", norm(show)),
+        }),
+        _ => Some(match hint {
+            Some(id) => format!("movie|tmdb:{id}"),
+            None => format!("movie|{}|{}", norm(title), year.map(|y| y.to_string()).unwrap_or_default()),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +242,16 @@ mod tests {
         let e = p("/lib/stuff/The Office 3x05 1080p.mp4", LibraryKind::Mixed);
         assert_eq!(e.show.as_deref(), Some("The Office"));
         assert_eq!((e.season, e.episode), (Some(3), Some(5)));
+    }
+
+    #[test]
+    fn meta_keys() {
+        let k = |kind, title, show, year, path: &str| meta_key(kind, title, show, year, Path::new(path));
+        assert_eq!(k("movie", "Dredd", None, Some(2012), "/m/Dredd (2012) [1080p]/x.mp4").as_deref(), Some("movie|dredd|2012"));
+        assert_eq!(k("movie", "Dredd", None, Some(2012), "/m/Dredd (2012) {tmdb-49049}/x.mp4").as_deref(), Some("movie|tmdb:49049"));
+        assert_eq!(k("episode", "Pilot", Some("Breaking Bad"), None, "/tv/Breaking Bad [tmdbid-1396]/S1/x.mkv").as_deref(), Some("tv|tmdb:1396"));
+        assert_eq!(k("episode", "Pilot", Some("Breaking Bad"), None, "/tv/x.mkv").as_deref(), Some("tv|breaking bad"));
+        assert_eq!(k("track", "Song", None, None, "/music/x.mp3"), None);
     }
 
     #[test]

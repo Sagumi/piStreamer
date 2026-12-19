@@ -17,6 +17,8 @@ pub struct Config {
     pub auth: Option<Auth>,
     #[serde(default)]
     pub transcode: Transcode,
+    #[serde(default)]
+    pub metadata: Metadata,
     #[serde(default, rename = "library")]
     pub libraries: Vec<Library>,
 }
@@ -85,6 +87,29 @@ impl Default for Transcode {
             max_transcodes: 1,
             max_remuxes: 4,
             extra_video_args: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Metadata {
+    /// TMDB API key (v3 "API Key" or v4 "API Read Access Token"). Empty = disabled.
+    pub tmdb_api_key: String,
+    /// Language for titles and plots, e.g. "en-US", "fr-FR".
+    pub language: String,
+    // Overridable for tests / proxies.
+    pub tmdb_api_url: String,
+    pub tmdb_image_url: String,
+}
+
+impl Default for Metadata {
+    fn default() -> Self {
+        Self {
+            tmdb_api_key: String::new(),
+            language: "en-US".into(),
+            tmdb_api_url: "https://api.themoviedb.org/3".into(),
+            tmdb_image_url: "https://image.tmdb.org/t/p".into(),
         }
     }
 }

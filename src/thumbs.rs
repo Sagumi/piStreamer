@@ -2,7 +2,7 @@
 
 use crate::api::ApiError;
 use crate::db::Media;
-use crate::AppState;
+use crate::{metadata, AppState};
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue};
@@ -62,21 +62,49 @@ pub async fn thumb(
 ) -> Result<Response, ApiError> {
     let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
 
-    let file = match sidecar(&m, q.poster) {
-        Some(p) => p,
+    // 1. Images you put next to your files always win.
+    // 2. TMDB artwork: the movie poster, or the show poster for a show card.
+    //    (Single episodes keep a frame from the episode itself.)
+    // 3. A frame grabbed from the video / embedded cover art.
+    let wants_tmdb_poster = m.kind == "movie" || (q.poster && m.kind != "track");
+    let mut file = sidecar(&m, q.poster);
+    if file.is_none() && wants_tmdb_poster {
+        file = metadata::image(&st, m.meta_key.clone(), metadata::Image::Poster).await;
+    }
+    let file = match file {
+        Some(f) => f,
         None => generate(&st, &m).await.ok_or(ApiError::NotFound)?,
     };
+    serve_image(file, req).await
+}
+
+/// GET /api/media/{id}/backdrop: wide TMDB background art (404 if none).
+pub async fn backdrop(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
+    let file = metadata::image(&st, m.meta_key.clone(), metadata::Image::Backdrop)
+        .await
+        .ok_or(ApiError::NotFound)?;
+    serve_image(file, req).await
+}
+
+async fn serve_image(file: PathBuf, req: Request) -> Result<Response, ApiError> {
     let Ok(mut res) = ServeFile::new(file).oneshot(req).await;
+    // Short cache: the best available image can change (e.g. TMDB match arrives later).
     res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
     Ok(res.map(Body::new))
 }
 
 /// Grabs a frame (video) or the embedded cover (audio), cached on disk.
 async fn generate(st: &AppState, m: &Media) -> Option<PathBuf> {
     let dir = st.cfg.data_dir.join("thumbs");
-    let out = dir.join(format!("{}-{}.jpg", m.id, m.mtime));
-    let failed = dir.join(format!("{}-{}.none", m.id, m.mtime));
+    // "v2": representative-frame grabs (older caches used a single arbitrary frame).
+    let out = dir.join(format!("{}-{}-v2.jpg", m.id, m.mtime));
+    let failed = dir.join(format!("{}-{}-v2.none", m.id, m.mtime));
     if out.is_file() {
         return Some(out);
     }
@@ -100,11 +128,13 @@ async fn generate(st: &AppState, m: &Media) -> Option<PathBuf> {
         }
         cmd.arg("-i").arg(&m.path).args(["-an", "-frames:v", "1", "-vf", "scale=300:-2"]);
     } else {
-        let at = m.duration.map_or(30.0, |d| (d * 0.15).min(300.0));
+        // Past opening titles, then let ffmpeg's `thumbnail` filter pick the most
+        // representative of ~50 frames (avoids black, blurry and transition frames).
+        let at = m.duration.map_or(60.0, |d| (d * 0.25).clamp(0.0, 1200.0));
         cmd.args(["-ss", &format!("{at:.1}")])
             .arg("-i")
             .arg(&m.path)
-            .args(["-frames:v", "1", "-vf", "scale=400:-2"]);
+            .args(["-an", "-sn", "-frames:v", "1", "-vf", "thumbnail=50,scale=480:-2"]);
     }
     cmd.args(["-q:v", "4"]).arg(&out).kill_on_drop(true);
 
