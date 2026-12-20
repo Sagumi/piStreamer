@@ -1,0 +1,251 @@
+package dev.pistream.tv
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+
+/** One file in the library, as `/api/media` and `/api/home` return it. */
+data class Media(
+    val id: Long,
+    val library: String,
+    val kind: String, // movie | episode | video | track
+    val title: String,
+    val show: String?,
+    val season: Int?,
+    val episode: Int?,
+    val artist: String?,
+    val album: String?,
+    val track: Int?,
+    val year: Int?,
+    val container: String?,
+    val duration: Double?,
+    val videoCodec: String?,
+    val audioCodec: String?,
+    val width: Int?,
+    val height: Int?,
+    val position: Double?,
+    val watched: Boolean,
+    val tmdbTitle: String?,
+    val tmdbYear: Int?,
+) {
+    /** Movies use the matched TMDB title (the file name may be "movie.mp4"). */
+    val displayTitle: String get() = if (kind == "movie" && tmdbTitle != null) tmdbTitle else title
+    val displayYear: Int? get() = if (kind == "movie") tmdbYear ?: year else year
+    val isAudio: Boolean get() = kind == "track"
+    val isEpisodeLike: Boolean get() = kind == "episode" || (kind == "video" && show != null)
+
+    val epCode: String
+        get() = if (season != null && episode != null) String.format(Locale.ROOT, "S%02dE%02d", season, episode)
+        else if (episode != null) "E$episode" else ""
+
+    /** The line under a card's title. */
+    val subtitle: String
+        get() = when (kind) {
+            "episode" -> listOfNotNull(show, epCode.ifEmpty { null }).joinToString(" · ")
+            "track" -> artist ?: ""
+            else -> displayYear?.toString() ?: ""
+        }
+
+    val progress: Float
+        get() {
+            val p = position ?: return 0f
+            val d = duration ?: return 0f
+            return if (d > 0) (p / d).toFloat().coerceIn(0f, 1f) else 0f
+        }
+
+    val resolution: String?
+        get() {
+            val w = width ?: return null
+            val h = height ?: return null
+            return when {
+                w >= 3200 || h >= 2000 -> "4K"
+                w >= 1800 || h >= 1000 -> "1080p"
+                w >= 1200 || h >= 700 -> "720p"
+                else -> "${h}p"
+            }
+        }
+}
+
+data class Library(val name: String, val kind: String, val count: Int, val online: Boolean)
+data class Home(val continueWatching: List<Media>, val recent: List<Media>)
+data class Subtitle(val index: Int, val label: String, val lang: String)
+data class Meta(val title: String?, val overview: String?, val year: Int?, val rating: Double?, val hasBackdrop: Boolean)
+data class Detail(val media: Media, val subtitles: List<Subtitle>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean)
+data class Status(val version: String, val items: Int, val scanning: Boolean, val ffmpeg: Boolean, val tmdb: Boolean)
+data class HlsSession(val session: String, val playlist: String, val start: Double)
+
+class ApiException(message: String, val code: Int = 0) : Exception(message)
+
+/** Talks to a PiStream server. All calls run on the IO dispatcher. */
+class Api(base: String, user: String?, password: String?) {
+    val base: String = base.trimEnd('/')
+
+    /** Basic auth header value, if the server needs a login. */
+    val authorization: String? =
+        if (user.isNullOrBlank()) null
+        else "Basic " + Base64.encodeToString("$user:${password.orEmpty()}".toByteArray(), Base64.NO_WRAP)
+
+    fun url(path: String) = if (path.startsWith("http")) path else base + path
+
+    fun thumb(id: Long, wide: Boolean = false, poster: Boolean = false) =
+        url("/api/media/$id/thumb" + when {
+            wide -> "?wide=true"
+            poster -> "?poster=true"
+            else -> ""
+        })
+
+    fun backdrop(id: Long) = url("/api/media/$id/backdrop")
+    fun direct(id: Long) = url("/api/media/$id/direct")
+    fun subtitle(id: Long, index: Int, offset: Double) =
+        url("/api/media/$id/subtitles/$index" + if (offset > 0) "?offset=${"%.3f".format(Locale.ROOT, offset)}" else "")
+
+    suspend fun status(): Status = JSONObject(get("/api/status")).run {
+        Status(optString("version"), optInt("items"), optBoolean("scanning"), optBoolean("ffmpeg"), optBoolean("tmdb"))
+    }
+
+    suspend fun libraries(): List<Library> = JSONArray(get("/api/libraries")).objects().map {
+        Library(it.getString("name"), it.getString("kind"), it.optInt("count"), it.optBoolean("online", true))
+    }
+
+    suspend fun home(): Home = JSONObject(get("/api/home")).run {
+        Home(getJSONArray("continue").objects().map(::media), getJSONArray("recent").objects().map(::media))
+    }
+
+    suspend fun library(name: String): List<Media> =
+        JSONArray(get("/api/media?library=${enc(name)}")).objects().map(::media)
+
+    suspend fun search(q: String): List<Media> =
+        JSONArray(get("/api/media?q=${enc(q)}")).objects().map(::media)
+
+    suspend fun detail(id: Long): Detail = JSONObject(get("/api/media/$id")).run {
+        Detail(
+            media = media(getJSONObject("media")),
+            subtitles = optJSONArray("subtitles")?.objects()?.map {
+                Subtitle(it.getInt("index"), it.optString("label"), it.optString("lang"))
+            }.orEmpty(),
+            next = longOrNull("next"),
+            meta = optJSONObject("meta")?.let {
+                Meta(it.stringOrNull("title"), it.stringOrNull("overview"), it.intOrNull("year"),
+                    it.doubleOrNull("rating"), it.optBoolean("has_backdrop"))
+            },
+            ffmpeg = optBoolean("ffmpeg", true),
+        )
+    }
+
+    /** The keyframe at or before [t]: where a copied (remuxed) video can actually start. */
+    suspend fun keyframe(id: Long, t: Double): Double =
+        JSONObject(get("/api/media/$id/keyframe?t=${"%.3f".format(Locale.ROOT, t)}")).optDouble("start", t)
+
+    suspend fun createHls(id: Long, mode: String, start: Double, replace: String?): HlsSession {
+        val q = "mode=$mode&start=${"%.3f".format(Locale.ROOT, start)}" + (replace?.let { "&replace=$it" } ?: "")
+        return JSONObject(request("POST", "/api/media/$id/hls?$q", null)).run {
+            HlsSession(getString("session"), url(getString("playlist")), optDouble("start", start))
+        }
+    }
+
+    suspend fun stopHls(session: String) {
+        runCatching { request("POST", "/api/hls/$session/stop", null) }
+    }
+
+    suspend fun saveProgress(id: Long, position: Double, duration: Double?, watched: Boolean? = null) {
+        val body = JSONObject().put("position", position)
+        if (duration != null && duration > 0) body.put("duration", duration)
+        if (watched != null) body.put("watched", watched)
+        request("PUT", "/api/media/$id/progress", body.toString())
+    }
+
+    suspend fun scan() {
+        request("POST", "/api/scan", null)
+    }
+
+    private suspend fun get(path: String) = request("GET", path, null)
+
+    private suspend fun request(method: String, path: String, body: String?): String = withContext(Dispatchers.IO) {
+        val c = try {
+            URL(url(path)).openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            throw ApiException("Invalid server address")
+        }
+        try {
+            c.requestMethod = method
+            c.connectTimeout = 8_000
+            c.readTimeout = 60_000 // starting a transcode can take a while on a Pi
+            authorization?.let { c.setRequestProperty("Authorization", it) }
+            c.setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = c.responseCode
+            val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            when {
+                code == 401 -> throw ApiException("This server needs a username and password", 401)
+                code >= 400 -> throw ApiException(
+                    runCatching { JSONObject(text).getString("error") }.getOrDefault("Server error ($code)"), code)
+            }
+            text
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            throw ApiException("The server took too long to answer")
+        } catch (e: java.io.IOException) {
+            throw ApiException("Can't reach the server (${e.message ?: e.javaClass.simpleName})")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    companion object {
+        fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+        /**
+         * "192.168.1.20" → "http://192.168.1.20:8096" (PiStream's default port). An address
+         * typed with its scheme ("https://media.example.com") is kept as is: it may sit behind
+         * a reverse proxy on the standard port.
+         */
+        fun normalize(input: String): String {
+            val s = input.trim().trimEnd('/')
+            if (s.isEmpty() || s.contains("://")) return s
+            val host = s.substringBefore('/')
+            val hasPort = if (host.startsWith("[")) host.contains("]:") else host.contains(':')
+            return "http://" + (if (hasPort) host else "$host:8096") + s.removePrefix(host)
+        }
+
+        private fun media(o: JSONObject) = Media(
+            id = o.getLong("id"),
+            library = o.optString("library"),
+            kind = o.optString("kind"),
+            title = o.optString("title"),
+            show = o.stringOrNull("show"),
+            season = o.intOrNull("season"),
+            episode = o.intOrNull("episode"),
+            artist = o.stringOrNull("artist"),
+            album = o.stringOrNull("album"),
+            track = o.intOrNull("track"),
+            year = o.intOrNull("year"),
+            container = o.stringOrNull("container"),
+            duration = o.doubleOrNull("duration"),
+            videoCodec = o.stringOrNull("video_codec"),
+            audioCodec = o.stringOrNull("audio_codec"),
+            width = o.intOrNull("width"),
+            height = o.intOrNull("height"),
+            position = o.doubleOrNull("position"),
+            watched = o.optBoolean("watched"),
+            tmdbTitle = o.stringOrNull("tmdb_title"),
+            tmdbYear = o.intOrNull("tmdb_year"),
+        )
+    }
+}
+
+private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+private fun JSONObject.stringOrNull(k: String): String? = if (isNull(k)) null else optString(k)
+private fun JSONObject.intOrNull(k: String): Int? = if (isNull(k)) null else optInt(k)
+private fun JSONObject.longOrNull(k: String): Long? = if (isNull(k)) null else optLong(k)
+private fun JSONObject.doubleOrNull(k: String): Double? = if (isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }

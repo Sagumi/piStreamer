@@ -1,0 +1,10 @@
+# Copy to server.properties (not committed) and rebuild.
+# The app connects to this server on first launch and skips the setup screen.
+# Changing a value here and rebuilding replaces what the TV has saved.
+#
+# Address: host:port or a full URL. "rochonpi.home:8096" works on the TV and in the emulator;
+# the emulator can't resolve bare names like "rochonpi".
+server=192.168.1.20:8096
+# Only if the server asks for a login:
+user=
+password=

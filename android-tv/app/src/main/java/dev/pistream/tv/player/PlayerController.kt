@@ -1,0 +1,446 @@
+package dev.pistream.tv.player
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import dev.pistream.tv.Api
+import dev.pistream.tv.Detail
+import dev.pistream.tv.Media
+import dev.pistream.tv.Prefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/** A subtitle choice: a file next to the video ("sub0"), or a track inside it. */
+data class TextChoice(val key: String, val label: String, val lang: String?, val group: TrackGroup, val track: Int)
+
+/**
+ * Plays a queue of library items. Direct play when the TV can decode the file; otherwise
+ * the server converts it to HLS (remux or transcode), starting at the requested time. In
+ * HLS modes a seek starts a new server session, so positions are `offset` (where the
+ * session started in the file) plus the player's own position.
+ */
+@OptIn(UnstableApi::class)
+class PlayerController(
+    private val context: Context,
+    private val api: Api,
+    private val prefs: Prefs,
+    private val scope: CoroutineScope,
+    private val queue: List<Long>,
+    private var index: Int,
+    private val onFinished: () -> Unit,
+) : Player.Listener {
+
+    /** For calls that must finish even as the player closes (saving progress, stopping a session). */
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val http = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(60_000) // the server holds the first playlist until enough is ready
+        .setAllowCrossProtocolRedirects(true)
+        .apply { api.authorization?.let { setDefaultRequestProperties(mapOf("Authorization" to it)) } }
+
+    val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+        .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+        .build()
+        .also {
+            it.addListener(this)
+            // Subtitles stay off unless chosen.
+            it.trackSelectionParameters = it.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        }
+
+    var detail by mutableStateOf<Detail?>(null); private set
+    var mode by mutableStateOf(Mode.Direct); private set
+    var playing by mutableStateOf(false); private set
+    var buffering by mutableStateOf(true); private set
+    /** Where a pending seek (or the start of a load) is heading; shown instead of the clock. */
+    var pendingSeek by mutableStateOf<Double?>(null); private set
+    var message by mutableStateOf<String?>(null); private set
+    var fatal by mutableStateOf<String?>(null); private set
+    var textChoices by mutableStateOf<List<TextChoice>>(emptyList()); private set
+    var textSelected by mutableStateOf<String?>(null); private set
+    var upNext by mutableStateOf<Media?>(null); private set
+    var upNextIn by mutableIntStateOf(0); private set
+
+    val media: Media? get() = detail?.media
+    val hasNext: Boolean get() = index + 1 < queue.size || detail?.next != null
+    /** Playing a list (an album): show previous/next track buttons. */
+    val isQueue: Boolean get() = queue.size > 1
+
+    private var offset = 0.0
+    private var session: String? = null
+    private var loadToken = 0
+    private var loading = false
+    private var ready = false
+    private var retried = false
+    private var retriedAt = 0.0
+    private var textInitFor = -1L
+    private var pausedAt = 0L
+    private var seekJob: Job? = null
+    private var upNextJob: Job? = null
+    private var messageJob: Job? = null
+    private var lastSave = 0L
+
+    fun position(): Double = pendingSeek ?: (offset + player.currentPosition.coerceAtLeast(0) / 1000.0)
+
+    fun duration(): Double {
+        media?.duration?.takeIf { it > 0 }?.let { return it }
+        val d = player.duration
+        return if (mode == Mode.Direct && d != C.TIME_UNSET && d > 0) d / 1000.0 else 0.0
+    }
+
+    /** Opens a library item; [start] null resumes where it was left. */
+    fun open(id: Long, start: Double?) {
+        save()
+        cancelUpNext(finish = false)
+        scope.launch {
+            val token = ++loadToken
+            fatal = null
+            buffering = true
+            val d = try {
+                api.detail(id)
+            } catch (e: Exception) {
+                fatal = e.message
+                return@launch
+            }
+            if (token != loadToken) return@launch
+            detail = d
+            textChoices = emptyList()
+            val from = start ?: d.media.position?.takeIf { !d.media.watched } ?: 0.0
+            val m = Playback.choose(context, d.media, prefs.directPlay, d.ffmpeg)
+            load(m, from)
+        }
+    }
+
+    private suspend fun load(m: Mode, startAt: Double) {
+        val d = detail ?: return
+        val token = ++loadToken
+        val id = d.media.id
+        mode = m
+        ready = false
+        loading = true
+        pendingSeek = startAt
+        buffering = true
+        if (m == Mode.Direct) {
+            endSession()
+            offset = 0.0
+            player.setMediaItem(item(api.direct(id), null, 0.0), (startAt * 1000).toLong())
+        } else {
+            // The old session is about to be replaced: stop reading from it first.
+            player.stop()
+            var s = startAt
+            // A copied video can only start on a keyframe: ask where that is, so the clock and
+            // subtitles line up with what is shown. ffmpeg needs a small margin past it.
+            if (m == Mode.Remux && s > 0 && d.media.videoCodec != null) {
+                s = runCatching { api.keyframe(id, s) }.getOrDefault(s)
+                if (token != loadToken) return
+            }
+            val pad = if (m == Mode.Remux && s > 0) 0.25 else 0.0
+            val old = session
+            session = null
+            val r = try {
+                api.createHls(id, m.api, s + pad, old)
+            } catch (e: Exception) {
+                if (token == loadToken) { loading = false; fatal = e.message }
+                return
+            }
+            if (token != loadToken) {
+                background.launch { api.stopHls(r.session) }
+                return
+            }
+            session = r.session
+            offset = s
+            pendingSeek = s
+            player.setMediaItem(item(r.playlist, MimeTypes.APPLICATION_M3U8, s), 0L)
+        }
+        player.prepare()
+        player.play()
+        loading = false
+    }
+
+    private fun item(uri: String, mime: String?, subtitleOffset: Double): MediaItem {
+        val d = requireNotNull(detail)
+        val m = d.media
+        val b = MediaItem.Builder().setUri(uri).setMediaId(m.id.toString())
+        if (mime != null) {
+            b.setMimeType(mime)
+            // The server's playlist grows as it converts (a "live" EVENT playlist): play it at
+            // normal speed rather than letting the player chase the live edge.
+            b.setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
+        }
+        if (!m.isAudio) {
+            b.setSubtitleConfigurations(d.subtitles.map { s ->
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(api.subtitle(m.id, s.index, subtitleOffset)))
+                    .setMimeType(MimeTypes.TEXT_VTT)
+                    .setLanguage(s.lang.ifEmpty { null })
+                    .setLabel(s.label.ifEmpty { "Subtitles ${s.index + 1}" })
+                    .setId("sub${s.index}")
+                    .build()
+            })
+        }
+        b.setMediaMetadata(MediaMetadata.Builder().setTitle(m.displayTitle).setArtist(m.artist ?: m.show).build())
+        return b.build()
+    }
+
+    private fun endSession() {
+        session?.let { sid -> background.launch { api.stopHls(sid) } }
+        session = null
+    }
+
+    // ---- controls ----
+
+    fun toggle() {
+        when {
+            player.isPlaying -> player.pause()
+            player.playbackState == Player.STATE_ENDED -> seekTo(0.0)
+            // The server drops a session nobody has read from for 3 minutes.
+            mode != Mode.Direct && pausedAt > 0 && SystemClock.elapsedRealtime() - pausedAt > 150_000 ->
+                scope.launch { load(mode, position()) }
+            else -> player.play()
+        }
+    }
+
+    /** −10 / +30 s. Repeated presses add up; in HLS modes the server restarts once they stop. */
+    fun skip(delta: Double) = seekTo(position() + delta)
+
+    fun seekTo(target: Double) {
+        val d = duration()
+        val t = if (d > 0) target.coerceIn(0.0, (d - 2).coerceAtLeast(0.0)) else target.coerceAtLeast(0.0)
+        if (mode == Mode.Direct) {
+            pendingSeek = null
+            player.seekTo((t * 1000).toLong())
+            return
+        }
+        pendingSeek = t
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            delay(700)
+            load(mode, t)
+        }
+    }
+
+    fun next() {
+        if (index + 1 < queue.size) open(queue[++index], 0.0)
+        else detail?.next?.let { open(it, null) }
+    }
+
+    fun prev() {
+        if (position() > 5 || index == 0) seekTo(0.0) else open(queue[--index], 0.0)
+    }
+
+    /** Switch mode by hand (from the settings panel), keeping the position. */
+    fun switchMode(m: Mode) {
+        if (m == mode) return
+        val p = position()
+        scope.launch { load(m, p) }
+    }
+
+    fun selectText(choice: TextChoice?) {
+        textSelected = choice?.key
+        prefs.subtitleLang = choice?.lang ?: ""
+        applyText()
+    }
+
+    private fun applyText() {
+        val c = textChoices.find { it.key == textSelected }
+        val p = player.trackSelectionParameters.buildUpon()
+        if (c == null) p.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        else p.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setOverrideForType(TrackSelectionOverride(c.group, c.track))
+        player.trackSelectionParameters = p.build()
+    }
+
+    // ---- progress ----
+
+    fun save() {
+        val m = media ?: return
+        if (!ready || pendingSeek != null) return
+        val p = position()
+        val d = duration().takeIf { it > 0 }
+        lastSave = SystemClock.elapsedRealtime()
+        background.launch { runCatching { api.saveProgress(m.id, p, d) } }
+    }
+
+    /** Called a few times a second by the UI. */
+    fun tick() {
+        if (player.isPlaying && SystemClock.elapsedRealtime() - lastSave > 10_000) save()
+        if (retried && position() > retriedAt + 15) retried = false
+    }
+
+    private fun showMessage(text: String) {
+        message = text
+        messageJob?.cancel()
+        messageJob = scope.launch { delay(4000); message = null }
+    }
+
+    // ---- end of an item ----
+
+    private fun ended() {
+        val m = media ?: return
+        val d = duration().takeIf { it > 0 }
+        background.launch { runCatching { api.saveProgress(m.id, d ?: 0.0, d, watched = true) } }
+        ready = false // nothing more to save for this one
+        when {
+            index + 1 < queue.size -> open(queue[++index], 0.0)
+            detail?.next != null -> startUpNext(requireNotNull(detail?.next))
+            else -> onFinished()
+        }
+    }
+
+    private fun startUpNext(id: Long) {
+        upNextJob?.cancel()
+        upNextJob = scope.launch {
+            val next = runCatching { api.detail(id).media }.getOrNull() ?: run { onFinished(); return@launch }
+            upNext = next
+            for (s in 10 downTo 1) {
+                upNextIn = s
+                delay(1000)
+            }
+            upNext = null
+            open(id, null)
+        }
+    }
+
+    fun playUpNext() {
+        val n = upNext ?: return
+        cancelUpNext(finish = false)
+        open(n.id, null)
+    }
+
+    fun cancelUpNext(finish: Boolean = true) {
+        val wasShowing = upNext != null
+        upNextJob?.cancel()
+        upNext = null
+        if (finish && wasShowing) onFinished()
+    }
+
+    // ---- player events ----
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        playing = isPlaying
+        if (!isPlaying) {
+            pausedAt = SystemClock.elapsedRealtime()
+            if (player.playbackState == Player.STATE_READY) save()
+        }
+    }
+
+    override fun onPlaybackStateChanged(state: Int) {
+        buffering = state == Player.STATE_BUFFERING || (state == Player.STATE_IDLE && loading)
+        when (state) {
+            Player.STATE_READY -> {
+                ready = true
+                if (seekJob?.isActive != true) pendingSeek = null
+            }
+            Player.STATE_ENDED -> if (ready) ended()
+        }
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+        val m = media ?: return
+        // Direct play of a stream this TV turns out not to decode: let the server convert it
+        // (ExoPlayer would otherwise play the picture without sound, or sound without picture).
+        if (mode == Mode.Direct && !m.isAudio && detail?.ffmpeg == true) {
+            val videoBad = tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO)
+            val audioBad = tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO)
+            if (videoBad || audioBad) {
+                val p = position()
+                showMessage(if (videoBad) "This TV can't decode the video: the server is converting it" else "Converting the audio on the server")
+                scope.launch { load(if (videoBad) Mode.Transcode else Mode.Remux, p) }
+                return
+            }
+        }
+        val choices = mutableListOf<TextChoice>()
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                val sidecar = f.id?.substringAfterLast(':')?.takeIf { it.startsWith("sub") }
+                val key = sidecar ?: "emb:${f.id ?: choices.size}"
+                val lang = f.language?.takeIf { it.isNotBlank() && it != "und" }
+                val langName = lang?.let { Locale.forLanguageTag(it).displayLanguage.takeIf { n -> n.isNotBlank() } }
+                val label = f.label?.takeIf { it.isNotBlank() } ?: langName ?: "Track ${choices.size + 1}"
+                choices += TextChoice(key, if (sidecar == null) "$label (in file)" else label, lang, g.mediaTrackGroup, i)
+            }
+        }
+        // Sidecar files first, like the web UI lists them.
+        textChoices = choices.sortedBy { if (it.key.startsWith("sub")) 0 else 1 }
+        if (textInitFor != m.id) {
+            // First tracks for this item: pick subtitles in the language chosen last time.
+            textInitFor = m.id
+            val lang = prefs.subtitleLang
+            textSelected = if (lang.isEmpty()) null else textChoices.firstOrNull { it.lang == lang }?.key
+        }
+        val c = textChoices.find { it.key == textSelected }
+        val selectedNow = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        if ((c == null && selectedNow) || (c != null && !tracks.groups.any { it.mediaTrackGroup == c.group && it.isTrackSelected(c.track) })) {
+            applyText()
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        if (loading) return // the session being replaced went away under us
+        val m = media ?: return
+        val p = position()
+        val code = error.errorCode
+        val io = code in 2000..2999 || code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        val canConvert = detail?.ffmpeg == true
+        when {
+            // A dropped connection or an expired server session: try again once, same mode.
+            io && !retried -> {
+                retried = true
+                retriedAt = p
+                scope.launch { load(mode, p) }
+            }
+            mode == Mode.Direct && canConvert -> {
+                // Container trouble: repackaging is enough. Decoder trouble: re-encode the video.
+                val decoder = code in 4000..4999
+                val next = if (!decoder && !m.isAudio && m.videoCodec != null && Playback.videoOk(m.videoCodec, m.width, m.height)) Mode.Remux else Mode.Transcode
+                showMessage("Direct play failed: the server is converting this file")
+                scope.launch { load(next, p) }
+            }
+            mode == Mode.Remux -> {
+                showMessage("Switching to full transcoding")
+                scope.launch { load(Mode.Transcode, p) }
+            }
+            else -> fatal = when {
+                !canConvert -> "This TV can't play this file, and the server has no ffmpeg to convert it. (${error.errorCodeName})"
+                else -> "Playback failed: ${error.errorCodeName}"
+            }
+        }
+    }
+
+    fun release() {
+        save()
+        seekJob?.cancel()
+        upNextJob?.cancel()
+        endSession()
+        player.removeListener(this)
+        player.release()
+    }
+}

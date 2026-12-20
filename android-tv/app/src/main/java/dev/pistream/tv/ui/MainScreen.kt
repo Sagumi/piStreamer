@@ -1,0 +1,374 @@
+package dev.pistream.tv.ui
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
+import androidx.tv.material3.ListItem
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Switch
+import androidx.tv.material3.Tab
+import androidx.tv.material3.TabRow
+import androidx.tv.material3.Text
+import dev.pistream.tv.AppModel
+import dev.pistream.tv.BuildConfigInfo
+import dev.pistream.tv.Library
+import dev.pistream.tv.Media
+import dev.pistream.tv.Nav
+import dev.pistream.tv.Screen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private sealed interface TabKind {
+    val label: String
+    data object Home : TabKind { override val label = "Home" }
+    data class Lib(val lib: Library) : TabKind { override val label = lib.name }
+    data object Search : TabKind { override val label = "Search" }
+    data object Settings : TabKind { override val label = "Settings" }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun MainScreen(app: AppModel, nav: Nav, mem: ScreenMemory) {
+    val api = app.api ?: return
+    val libs = load(app.refresh) { api.libraries() }
+    val tabs = buildList {
+        add(TabKind.Home)
+        (libs as? Load.Ok)?.value?.forEach { add(TabKind.Lib(it)) }
+        add(TabKind.Search)
+        add(TabKind.Settings)
+    }
+    var tab by remember { mutableIntStateOf(mem.values["tab"] as? Int ?: 0) }
+    if (tab >= tabs.size) tab = 0
+    fun select(i: Int) {
+        if (i == tab) return
+        tab = i
+        mem.values["tab"] = i
+        mem.restorePending = false // focus stays on the tabs while browsing them
+    }
+    val tabsFocus = remember { FocusRequester() }
+    // Back from another tab goes Home first; from Home it leaves the app.
+    BackHandler(enabled = tab != 0) {
+        select(0)
+        runCatching { tabsFocus.requestFocus() }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = SidePadding, end = SidePadding, top = 24.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Logo(30.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("PiStream", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(28.dp))
+            TabRow(selectedTabIndex = tab, modifier = Modifier.focusRequester(tabsFocus).focusRestorer()) {
+                tabs.forEachIndexed { i, t ->
+                    Tab(selected = i == tab, onFocus = { select(i) }) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            when (t) {
+                                TabKind.Search -> Icon(PiIcons.search, null, Modifier.size(18.dp).padding(end = 2.dp))
+                                TabKind.Settings -> Icon(PiIcons.settings, null, Modifier.size(18.dp).padding(end = 2.dp))
+                                else -> {}
+                            }
+                            if (t is TabKind.Search || t is TabKind.Settings) Spacer(Modifier.width(6.dp))
+                            Text(t.label, style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (libs is Load.Failed) {
+                ErrorPanel(libs.message, onRetry = { app.refresh++ }) {
+                    SecondaryButton("Change server") { nav.push(Screen.Setup) }
+                }
+                return@Box
+            }
+            // key(): each tab gets its own loading state.
+            key(tabs[tab]) {
+                when (val t = tabs[tab]) {
+                    TabKind.Home -> HomeContent(app, nav, mem)
+                    is TabKind.Lib -> LibraryContent(app, nav, mem, t.lib)
+                    TabKind.Search -> SearchContent(app, nav, mem)
+                    TabKind.Settings -> SettingsContent(app, nav, mem)
+                }
+            }
+        }
+    }
+}
+
+/** A card for one file. Wide cards ask the server for landscape art. */
+fun mediaTile(app: AppModel, nav: Nav, ctx: Context, m: Media, shape: Shape, prefix: String): Tile {
+    val api = requireNotNull(app.api)
+    val image = when {
+        shape == Shape.Wide -> api.thumb(m.id, wide = true)
+        m.kind == "episode" && shape == Shape.Poster -> api.thumb(m.id, poster = true)
+        else -> api.thumb(m.id)
+    }
+    return Tile(
+        key = "$prefix:${m.id}",
+        title = m.displayTitle,
+        subtitle = m.subtitle,
+        image = image,
+        placeholder = PLACEHOLDER[m.kind] ?: "🎬",
+        progress = if (m.watched) 0f else m.progress,
+        watched = m.watched,
+        onClick = { if (m.isAudio) app.play(ctx, listOf(m.id)) else nav.push(Screen.Detail(m.id)) },
+    )
+}
+
+private data class Section(val title: String, val shape: Shape, val tiles: List<Tile>)
+
+/** Rows of cards, or a grid when there's only one kind of thing to show. */
+@Composable
+private fun Sections(sections: List<Section>, mem: ScreenMemory, prefix: String, empty: String) {
+    when {
+        sections.isEmpty() -> Centered { Text(empty, color = Pi.muted, style = MaterialTheme.typography.titleMedium) }
+        sections.size == 1 -> {
+            val s = sections[0]
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(s.shape.width),
+                state = mem.grid("$prefix:grid"),
+                contentPadding = PaddingValues(start = SidePadding, end = SidePadding, top = 16.dp, bottom = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalArrangement = Arrangement.spacedBy(26.dp),
+                modifier = Modifier.fillMaxSize().focusRequester(mem.fallback),
+            ) {
+                items(s.tiles, key = { it.key }) { TileCard(it, s.shape, mem, width = null) }
+            }
+            FocusOnShow(mem)
+        }
+        else -> {
+            LazyColumn(
+                state = mem.list("$prefix:rows"),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+                modifier = Modifier.fillMaxSize().focusRequester(mem.fallback),
+            ) {
+                items(sections, key = { it.title }) { s ->
+                    TileRow(s.title, s.tiles, s.shape, mem, mem.list("$prefix:row:${s.title}"))
+                }
+            }
+            FocusOnShow(mem)
+        }
+    }
+}
+
+@Composable
+private fun HomeContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
+    val api = app.api ?: return
+    val ctx = LocalContext.current
+    Loaded(load(app.refresh) { api.home() }, onRetry = { app.refresh++ }) { home ->
+        val sections = buildList {
+            if (home.continueWatching.isNotEmpty()) {
+                add(Section("Continue watching", Shape.Wide, home.continueWatching.map { mediaTile(app, nav, ctx, it, Shape.Wide, "cw") }))
+            }
+            if (home.recent.isNotEmpty()) {
+                add(Section("Recently added", Shape.Poster, home.recent.map { mediaTile(app, nav, ctx, it, Shape.Poster, "new") }))
+            }
+        }
+        // Home always uses rows, even with only one of them.
+        if (sections.size == 1) {
+            LazyColumn(
+                contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+                modifier = Modifier.fillMaxSize().focusRequester(mem.fallback),
+            ) {
+                item { TileRow(sections[0].title, sections[0].tiles, sections[0].shape, mem, mem.list("home:row")) }
+            }
+            FocusOnShow(mem)
+        } else {
+            Sections(sections, mem, "home", "Your library is empty. Add a [[library]] to the server's config.toml.")
+        }
+    }
+}
+
+@Composable
+private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Library) {
+    val ctx = LocalContext.current
+    Loaded(load(app.refresh, lib.name) { app.library(lib.name) }, onRetry = { app.refresh++ }) { items ->
+        val api = requireNotNull(app.api)
+        val prefix = "lib:${lib.name}"
+        val sections = buildList {
+            val movies = items.filter { it.kind == "movie" }.sortedBy { it.displayTitle.lowercase() }
+            if (movies.isNotEmpty()) add(Section("Movies", Shape.Poster, movies.map { mediaTile(app, nav, ctx, it, Shape.Poster, prefix) }))
+
+            val shows = items.filter { it.isEpisodeLike }.groupBy { it.show.orEmpty() }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
+            if (shows.isNotEmpty()) add(Section("Shows", Shape.Poster, shows.map { (show, eps) ->
+                val first = eps.minWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
+                Tile(
+                    key = "$prefix:show:$show",
+                    title = first.tmdbTitle ?: show,
+                    subtitle = if (eps.size == 1) "1 episode" else "${eps.size} episodes",
+                    image = api.thumb(first.id, poster = true),
+                    placeholder = PLACEHOLDER["show"]!!,
+                    watched = eps.all { it.watched },
+                    onClick = { nav.push(Screen.Show(lib.name, show)) },
+                )
+            }))
+
+            val videos = items.filter { it.kind == "video" && it.show == null }.sortedBy { it.title.lowercase() }
+            if (videos.isNotEmpty()) add(Section("Videos", Shape.Wide, videos.map { mediaTile(app, nav, ctx, it, Shape.Wide, prefix) }))
+
+            val albums = items.filter { it.isAudio }
+                .groupBy { (it.artist ?: "Unknown artist") to (it.album ?: "Unknown album") }
+                .toSortedMap(compareBy({ it.first.lowercase() }, { it.second.lowercase() }))
+            if (albums.isNotEmpty()) add(Section("Albums", Shape.Square, albums.map { (k, tracks) ->
+                val (artist, album) = k
+                Tile(
+                    key = "$prefix:album:$artist/$album",
+                    title = album,
+                    subtitle = artist,
+                    image = api.thumb(tracks.first().id, poster = true),
+                    placeholder = PLACEHOLDER["album"]!!,
+                    onClick = { nav.push(Screen.Album(lib.name, artist, album)) },
+                )
+            }))
+        }
+        Sections(sections, mem, prefix, if (lib.online) "Nothing in ${lib.name} yet." else "${lib.name}'s folder is offline on the server.")
+    }
+}
+
+@Composable
+private fun SearchContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
+    val api = app.api ?: return
+    val ctx = LocalContext.current
+    var query by remember { mutableStateOf(mem.values["q"] as? String ?: "") }
+    var results by remember { mutableStateOf<Load<List<Media>>?>(null) }
+    LaunchedEffect(query, app.refresh) {
+        mem.values["q"] = query
+        if (query.isBlank()) { results = null; return@LaunchedEffect }
+        delay(350) // wait for typing to pause
+        results = try { Load.Ok(api.search(query.trim())) } catch (e: Exception) { Load.Failed(e.message ?: "Search failed") }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Field(
+            label = "Search",
+            value = query,
+            onChange = { query = it },
+            placeholder = "Movies, shows, artists…",
+            modifier = Modifier.padding(horizontal = SidePadding, vertical = 12.dp).widthIn(max = 640.dp),
+        )
+        when (val r = results) {
+            null -> {}
+            is Load.Loading -> {}
+            is Load.Failed -> Text(r.message, color = Pi.muted, modifier = Modifier.padding(SidePadding))
+            is Load.Ok -> {
+                val items = r.value
+                val sections = buildList {
+                    items.filter { it.kind == "movie" }.takeIf { it.isNotEmpty() }?.let { l ->
+                        add(Section("Movies", Shape.Poster, l.map { mediaTile(app, nav, ctx, it, Shape.Poster, "q") })) }
+                    items.filter { it.kind == "episode" || it.kind == "video" }.takeIf { it.isNotEmpty() }?.let { l ->
+                        add(Section("Episodes & videos", Shape.Wide, l.map { mediaTile(app, nav, ctx, it, Shape.Wide, "q") })) }
+                    items.filter { it.isAudio }.takeIf { it.isNotEmpty() }?.let { l ->
+                        add(Section("Music", Shape.Square, l.map { mediaTile(app, nav, ctx, it, Shape.Square, "q") })) }
+                }
+                if (sections.isEmpty()) {
+                    Text("No matches.", color = Pi.muted, modifier = Modifier.padding(horizontal = SidePadding))
+                } else {
+                    LazyColumn(state = mem.list("q:rows"), contentPadding = PaddingValues(bottom = 48.dp)) {
+                        items(sections, key = { it.title }) { s -> TileRow(s.title, s.tiles, s.shape, mem, mem.list("q:${s.title}")) }
+                    }
+                }
+            }
+        }
+    }
+    // Coming back from a result: focus the card you picked (no automatic focus otherwise).
+    LaunchedEffect(Unit) { if (mem.focused?.startsWith("q:") != true) mem.restorePending = false }
+}
+
+@Composable
+private fun SettingsContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
+    val api = app.api ?: return
+    val scope = rememberCoroutineScope()
+    val status = load(app.refresh) { api.status() }
+    var directPlay by remember { mutableStateOf(app.prefs.directPlay) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = SidePadding, vertical = 16.dp).widthIn(max = 760.dp)) {
+        Text("Server", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(6.dp))
+        Text(api.base, color = Pi.muted)
+        Text(
+            when (status) {
+                is Load.Ok -> status.value.run {
+                    listOf(
+                        "PiStream $version",
+                        "$items items",
+                        if (ffmpeg) "ffmpeg ready" else "no ffmpeg: only direct play",
+                        if (tmdb) "TMDB on" else "TMDB off",
+                    ).joinToString(" · ") + if (scanning) " · scanning…" else ""
+                }
+                is Load.Failed -> status.message
+                Load.Loading -> "…"
+            },
+            color = Pi.muted,
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.focusRequester(mem.fallback)) {
+            SecondaryButton("Rescan library", icon = PiIcons.rescan, modifier = Modifier.remembered(mem, "set:scan")) {
+                scope.launch {
+                    note = try { api.scan(); "Scanning… new files show up in a minute." } catch (e: Exception) { e.message }
+                    delay(4000)
+                    app.refresh++
+                }
+            }
+            SecondaryButton("Change server", modifier = Modifier.remembered(mem, "set:server")) { nav.push(Screen.Setup) }
+        }
+        note?.let { Text(it, color = Pi.muted, modifier = Modifier.padding(top = 10.dp)) }
+        Spacer(Modifier.height(28.dp))
+        Text("Playback", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(6.dp))
+        ListItem(
+            selected = false,
+            onClick = { directPlay = !directPlay; app.prefs.directPlay = directPlay },
+            headlineContent = { Text("Direct play") },
+            supportingContent = {
+                Text(
+                    "Play files as they are when this TV can decode them (saves the Pi's CPU). " +
+                        "Turn off if some videos stutter or show no picture.",
+                    color = Pi.muted,
+                )
+            },
+            trailingContent = { Switch(checked = directPlay, onCheckedChange = null) },
+            modifier = Modifier.remembered(mem, "set:direct"),
+        )
+        Spacer(Modifier.height(28.dp))
+        Text("PiStream for Android TV ${BuildConfigInfo.versionName(LocalContext.current)}", color = Pi.muted,
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
