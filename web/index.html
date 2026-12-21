@@ -237,6 +237,9 @@ const epCode = m => `S${String(m.season).padStart(2,"0")}E${String(m.episode).pa
 const enc = encodeURIComponent;
 // Movies show their TMDB title once matched (fixes names like "movie.mp4").
 const titleOf = m => m.kind === "movie" && m.tmdb_title || m.title;
+// Shows likewise: an episode's tmdb_title is its show's TMDB name; the folder name otherwise.
+const showOf = m => m.show && m.tmdb_title || m.show;
+const showName = (eps, folder) => showOf(eps.find(e => e.tmdb_title) || eps[0] || {show: folder});
 const yearOf = m => m.year || (m.kind === "movie" ? m.tmdb_year : null);
 /* ---------- player icons ---------- */
 // Same style as the skip arrows: 24-unit grid, currentColor, 1.9 strokes with round
@@ -299,7 +302,7 @@ function thumbEl(url, icon, progress, watched) {
 // wide: a 16:9 card (Continue watching) that asks the server for landscape art.
 // sub: replaces the usual line under the title (what the cards are sorted by).
 function mediaCard(m, wide = false, sub = null) {
-  sub = sub ?? (m.kind === "episode" ? `${m.show} · ${epCode(m)}` : m.kind === "track" ? (m.artist || "") : (yearOf(m) || ""));
+  sub = sub ?? (m.kind === "episode" ? `${showOf(m)} · ${epCode(m)}` : m.kind === "track" ? (m.artist || "") : (yearOf(m) || ""));
   const prog = m.position && m.duration ? m.position / m.duration : 0;
   return `<div class="card" data-id="${m.id}">${thumbEl(`/api/media/${m.id}/thumb${wide === true ? "?wide=true" : ""}`, ICON[m.kind], prog, m.watched)}
     <div class="t">${esc(titleOf(m))}</div><div class="s">${esc(sub)}</div></div>`;
@@ -410,11 +413,12 @@ async function renderLibrary(name, tab) {
   if (tab === "movies") html += `<div class="grid">${movies.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
   if (tab === "videos") html += `<div class="grid wide">${videos.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
   if (tab === "shows") {
-    const list = sortList([...shows.entries()], order, ([show, eps]) => groupKeys(show, eps, false));
+    // Grouped (and linked) by folder name, shown and sorted by the TMDB name.
+    const list = sortList([...shows.entries()], order, ([show, eps]) => groupKeys(showName(eps, show), eps, false));
     html += `<div class="grid">${list.map(([show, eps]) => {
       const unwatched = eps.filter(e => !e.watched).length;
-      const sub = sortSub(order, groupKeys(show, eps, false)) ?? `${eps.length} episodes${unwatched && unwatched < eps.length ? ` · ${unwatched} unwatched` : ""}`;
-      return groupCard(`#/show/${L}/${enc(show)}`, eps[0].id, ICON.show, show, sub);
+      const sub = sortSub(order, groupKeys(showName(eps, show), eps, false)) ?? `${eps.length} episodes${unwatched && unwatched < eps.length ? ` · ${unwatched} unwatched` : ""}`;
+      return groupCard(`#/show/${L}/${enc(show)}`, eps[0].id, ICON.show, showName(eps, show), sub);
     }).join("")}</div>`;
   }
   if (tab === "albums") {
@@ -443,7 +447,7 @@ async function renderShow(lib, show) {
   const nextUp = eps.find(e => e.position > 0 && !e.watched) || eps.find(e => !e.watched) || eps[0];
   const t = eps.length ? (await api(`/api/media/${eps[0].id}`)).meta : null;
   let html = `<div class="hero" ${t?.has_backdrop ? `style="background-image:url('/api/media/${eps[0].id}/backdrop')"` : ""}>
-    <a class="muted" href="#/lib/${enc(lib)}/shows">← ${esc(lib)}</a><h1>${esc(show)}</h1>
+    <a class="muted" href="#/lib/${enc(lib)}/shows">← ${esc(lib)}</a><h1>${esc(showName(eps, show))}</h1>
     ${t ? `<div class="meta muted">${t.rating ? `<span class="rating">★ ${t.rating.toFixed(1)}</span> · ` : ""}${t.year ?? ""}</div>` : ""}
     ${t?.overview ? `<p class="overview">${esc(t.overview)}</p>` : ""}</div>`;
   if (nextUp) html += `<button class="primary withicon" id="playnext">${withPlay(`${nextUp.position > 0 ? "Resume" : "Play"} ${nextUp.season != null ? epCode(nextUp) : esc(nextUp.title)}`)}</button>`;
@@ -518,7 +522,7 @@ async function openDetail(id) {
   const rating = t?.rating ? `<span class="rating">★ ${t.rating.toFixed(1)}</span> · ` : "";
   // For an episode, the overview is the show's; label it so.
   const overview = t?.overview ? `<p class="overview">${m.kind === "episode" ? `<span class="muted">${esc(t.title || m.show)}:</span> ` : ""}${esc(t.overview)}</p>` : "";
-  const heading = m.kind === "episode" ? `<div class="muted">${esc(m.show)} · ${epCode(m)}</div><h1>${esc(m.title)}</h1>` : `<h1>${esc(titleOf(m))}</h1>`;
+  const heading = m.kind === "episode" ? `<div class="muted">${esc(showOf(m))} · ${epCode(m)}</div><h1>${esc(m.title)}</h1>` : `<h1>${esc(titleOf(m))}</h1>`;
   const resume = m.position > 0 && !m.watched;
   $(".box", modal).innerHTML = `<button class="x">✕</button>
     <div class="poster ${m.kind === "movie" ? "" : "wide"}">${thumbEl(`/api/media/${m.id}/thumb`, ICON[m.kind])}</div>
@@ -694,7 +698,7 @@ async function playVideo(id, detail, startAt) {
   const d = detail || await api(`/api/media/${id}`);
   current = d;
   const m = d.media;
-  $(".title", playerEl).textContent = m.kind === "episode" ? `${m.show} · ${epCode(m)} · ${m.title}` : titleOf(m);
+  $(".title", playerEl).textContent = m.kind === "episode" ? `${showOf(m)} · ${epCode(m)} · ${m.title}` : titleOf(m);
   const modeSel = vt.r("mode");
   const modes = d.ffmpeg ? ["direct", "remux", "transcode"] : ["direct"];
   const mode = autoMode(d);

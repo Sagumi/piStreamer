@@ -220,7 +220,7 @@ class PlayerController(
                     .build()
             })
         }
-        b.setMediaMetadata(MediaMetadata.Builder().setTitle(m.displayTitle).setArtist(m.artist ?: m.show).build())
+        b.setMediaMetadata(MediaMetadata.Builder().setTitle(m.displayTitle).setArtist(m.artist ?: m.showTitle).build())
         return b.build()
     }
 

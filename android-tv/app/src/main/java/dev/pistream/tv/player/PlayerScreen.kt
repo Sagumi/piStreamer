@@ -256,7 +256,7 @@ private fun Controls(
                 .padding(start = 48.dp, end = 48.dp, top = 32.dp, bottom = 56.dp),
         ) {
             if (m.kind == "episode") {
-                Text(listOfNotNull(m.tmdbTitle ?: m.show, m.epCode.ifEmpty { null }).joinToString(" · "), color = Pi.muted)
+                Text(listOfNotNull(m.showTitle, m.epCode.ifEmpty { null }).joinToString(" · "), color = Pi.muted)
             }
             Text(if (m.isAudio) m.title else m.displayTitle, style = MaterialTheme.typography.headlineSmall, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
@@ -409,7 +409,7 @@ private fun UpNext(c: PlayerController, next: Media) {
         ) {
             Text("Up next in ${c.upNextIn} s", color = Pi.muted)
             Text(next.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(next.tmdbTitle ?: next.show, next.epCode.ifEmpty { null }).joinToString(" · "), color = Pi.muted)
+            Text(listOfNotNull(next.showTitle, next.epCode.ifEmpty { null }).joinToString(" · "), color = Pi.muted)
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 PrimaryButton("Play now", Modifier.focusRequester(play), icon = PiIcons.play) { c.playUpNext() }

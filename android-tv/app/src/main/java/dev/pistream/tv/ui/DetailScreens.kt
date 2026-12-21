@@ -81,7 +81,7 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
                 Spacer(Modifier.width(44.dp))
                 Column(Modifier.weight(1f)) {
                     if (m.kind == "episode") {
-                        Text(listOfNotNull(m.tmdbTitle ?: m.show, m.epCode.ifEmpty { null }).joinToString(" · "),
+                        Text(listOfNotNull(m.showTitle, m.epCode.ifEmpty { null }).joinToString(" · "),
                             color = Pi.muted, style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
@@ -149,7 +149,7 @@ fun ShowScreen(app: AppModel, nav: Nav, mem: ScreenMemory, library: String, show
             LazyColumn(state = mem.list("show"), contentPadding = PaddingValues(bottom = 48.dp), modifier = Modifier.fillMaxSize()) {
                 item("header") {
                     Column(Modifier.padding(start = SidePadding, end = SidePadding, top = 48.dp, bottom = 12.dp)) {
-                        Text(meta?.title ?: show, style = MaterialTheme.typography.displaySmall)
+                        Text(meta?.title ?: eps.firstNotNullOfOrNull { it.tmdbTitle } ?: show, style = MaterialTheme.typography.displaySmall)
                         val info = listOfNotNull(
                             meta?.rating?.takeIf { it > 0 }?.let { String.format(Locale.ROOT, "★ %.1f", it) },
                             meta?.year?.toString(),

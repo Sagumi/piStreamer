@@ -38,6 +38,8 @@ data class Media(
 ) {
     /** Movies use the matched TMDB title (the file name may be "movie.mp4"). */
     val displayTitle: String get() = if (kind == "movie" && tmdbTitle != null) tmdbTitle else title
+    /** Episodes: the show's TMDB name once matched, else the folder name. */
+    val showTitle: String? get() = if (show != null) tmdbTitle ?: show else null
     val displayYear: Int? get() = if (kind == "movie") tmdbYear ?: year else year
     val isAudio: Boolean get() = kind == "track"
     val isEpisodeLike: Boolean get() = kind == "episode" || (kind == "video" && show != null)
@@ -49,7 +51,7 @@ data class Media(
     /** The line under a card's title. */
     val subtitle: String
         get() = when (kind) {
-            "episode" -> listOfNotNull(show, epCode.ifEmpty { null }).joinToString(" · ")
+            "episode" -> listOfNotNull(showTitle, epCode.ifEmpty { null }).joinToString(" · ")
             "track" -> artist ?: ""
             else -> displayYear?.toString() ?: ""
         }

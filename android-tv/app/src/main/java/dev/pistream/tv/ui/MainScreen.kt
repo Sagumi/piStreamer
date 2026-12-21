@@ -238,7 +238,7 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
             val shows = items.filter { it.isEpisodeLike }.groupBy { it.show.orEmpty() }.map { (show, eps) ->
                 val first = eps.minWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
                 val keys = SortKeys(
-                    title = first.tmdbTitle ?: show,
+                    title = eps.firstNotNullOfOrNull { it.tmdbTitle } ?: show, // TMDB name, else the folder
                     added = eps.mapNotNull { it.addedAt }.maxOrNull(), // the newest episode
                     year = first.tmdbYear ?: eps.mapNotNull { it.year }.minOrNull(),
                     length = eps.sumOf { it.duration ?: 0.0 }.takeIf { it > 0 },
