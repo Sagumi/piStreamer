@@ -220,34 +220,63 @@ private fun HomeContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
 @Composable
 private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Library) {
     val ctx = LocalContext.current
+    val prefix = "lib:${lib.name}"
+    var order by remember { mutableStateOf(SortOrder.decode(app.prefs.sort(lib.name))) }
+    // A new order starts the cards from the top (but coming back from a movie keeps your place).
+    var resorted by remember { mutableStateOf(false) }
     Loaded(load(app.refresh, lib.name) { app.library(lib.name) }, onRetry = { app.refresh++ }) { items ->
         val api = requireNotNull(app.api)
-        val prefix = "lib:${lib.name}"
-        val sections = buildList {
-            val movies = items.filter { it.kind == "movie" }.sortedBy { it.displayTitle.lowercase() }
-            if (movies.isNotEmpty()) add(Section("Movies", Shape.Poster, movies.map { mediaTile(app, nav, ctx, it, Shape.Poster, prefix) }))
+        fun Media.keys() = SortKeys(displayTitle, addedAt, displayYear, duration, watched)
+        fun Tile.sortedSubtitle(k: SortKeys) = order.subtitle(k)?.let { copy(subtitle = it) } ?: this
 
-            val shows = items.filter { it.isEpisodeLike }.groupBy { it.show.orEmpty() }.toSortedMap(String.CASE_INSENSITIVE_ORDER)
-            if (shows.isNotEmpty()) add(Section("Shows", Shape.Poster, shows.map { (show, eps) ->
+        val sections = buildList {
+            val movies = items.filter { it.kind == "movie" }.sortedFor(order) { it.keys() }
+            if (movies.isNotEmpty()) add(Section("Movies", Shape.Poster, movies.map {
+                mediaTile(app, nav, ctx, it, Shape.Poster, prefix).sortedSubtitle(it.keys())
+            }))
+
+            val shows = items.filter { it.isEpisodeLike }.groupBy { it.show.orEmpty() }.map { (show, eps) ->
+                val first = eps.minWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
+                val keys = SortKeys(
+                    title = first.tmdbTitle ?: show,
+                    added = eps.mapNotNull { it.addedAt }.maxOrNull(), // the newest episode
+                    year = first.tmdbYear ?: eps.mapNotNull { it.year }.minOrNull(),
+                    length = eps.sumOf { it.duration ?: 0.0 }.takeIf { it > 0 },
+                    watched = eps.all { it.watched },
+                )
+                Triple(show, eps, keys)
+            }.sortedFor(order) { it.third }
+            if (shows.isNotEmpty()) add(Section("Shows", Shape.Poster, shows.map { (show, eps, keys) ->
                 val first = eps.minWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
                 Tile(
                     key = "$prefix:show:$show",
-                    title = first.tmdbTitle ?: show,
+                    title = keys.title,
                     subtitle = if (eps.size == 1) "1 episode" else "${eps.size} episodes",
                     image = api.thumb(first.id, poster = true),
                     placeholder = PLACEHOLDER["show"]!!,
-                    watched = eps.all { it.watched },
+                    watched = keys.watched,
                     onClick = { nav.push(Screen.Show(lib.name, show)) },
-                )
+                ).sortedSubtitle(keys)
             }))
 
-            val videos = items.filter { it.kind == "video" && it.show == null }.sortedBy { it.title.lowercase() }
-            if (videos.isNotEmpty()) add(Section("Videos", Shape.Wide, videos.map { mediaTile(app, nav, ctx, it, Shape.Wide, prefix) }))
+            val videos = items.filter { it.kind == "video" && it.show == null }.sortedFor(order) { it.keys() }
+            if (videos.isNotEmpty()) add(Section("Videos", Shape.Wide, videos.map {
+                mediaTile(app, nav, ctx, it, Shape.Wide, prefix).sortedSubtitle(it.keys())
+            }))
 
             val albums = items.filter { it.isAudio }
                 .groupBy { (it.artist ?: "Unknown artist") to (it.album ?: "Unknown album") }
-                .toSortedMap(compareBy({ it.first.lowercase() }, { it.second.lowercase() }))
-            if (albums.isNotEmpty()) add(Section("Albums", Shape.Square, albums.map { (k, tracks) ->
+                .map { (k, tracks) ->
+                    val keys = SortKeys(
+                        title = "${k.second} ${k.first}", // album, then artist for ties
+                        added = tracks.mapNotNull { it.addedAt }.maxOrNull(),
+                        year = tracks.mapNotNull { it.year }.maxOrNull(),
+                        length = tracks.sumOf { it.duration ?: 0.0 }.takeIf { it > 0 },
+                        watched = tracks.all { it.watched },
+                    )
+                    Triple(k, tracks, keys)
+                }.sortedFor(order) { it.third }
+            if (albums.isNotEmpty()) add(Section("Albums", Shape.Square, albums.map { (k, tracks, keys) ->
                 val (artist, album) = k
                 Tile(
                     key = "$prefix:album:$artist/$album",
@@ -256,10 +285,27 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
                     image = api.thumb(tracks.first().id, poster = true),
                     placeholder = PLACEHOLDER["album"]!!,
                     onClick = { nav.push(Screen.Album(lib.name, artist, album)) },
-                )
+                ).let { t -> order.subtitle(keys)?.let { t.copy(subtitle = "$artist · $it") } ?: t }
             }))
         }
-        Sections(sections, mem, prefix, if (lib.online) "Nothing in ${lib.name} yet." else "${lib.name}'s folder is offline on the server.")
+
+        LaunchedEffect(order) {
+            if (!resorted) return@LaunchedEffect
+            mem.grid("$prefix:grid").scrollToItem(0)
+            mem.list("$prefix:rows").scrollToItem(0)
+            sections.forEach { mem.list("$prefix:row:${it.title}").scrollToItem(0) }
+        }
+
+        Column(Modifier.fillMaxSize()) {
+            if (items.isNotEmpty()) SortBar(order, mem, prefix) {
+                order = it
+                resorted = true
+                app.prefs.setSort(lib.name, it.encode())
+            }
+            Box(Modifier.weight(1f)) {
+                Sections(sections, mem, prefix, if (lib.online) "Nothing in ${lib.name} yet." else "${lib.name}'s folder is offline on the server.")
+            }
+        }
     }
 }
 

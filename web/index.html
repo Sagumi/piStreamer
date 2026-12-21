@@ -87,6 +87,9 @@ footer a{text-decoration:underline}
 .muted{color:var(--muted)}
 .tabs{display:flex;gap:.4rem;margin:.4rem 0 1rem;flex-wrap:wrap}
 .tabs button.on{background:var(--accent);color:#111;border-color:var(--accent)}
+.tabs.sort{margin-top:-.3rem;align-items:center}
+.tabs.sort .label{color:var(--muted);font-size:.88em;margin-right:.2rem}
+.tabs.sort button{font-size:.88em;padding:.3em .8em}
 /* detail modal */
 #modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:20;padding:1rem}
 #modal .box{background:var(--panel) top/100% auto no-repeat;border-radius:14px;max-width:860px;width:100%;display:flex;gap:1.4rem;padding:1.4rem;max-height:90vh;overflow:auto;position:relative}
@@ -294,8 +297,9 @@ function thumbEl(url, icon, progress, watched) {
     (watched ? `<div class="badge">✓</div>` : "") + `</div>`;
 }
 // wide: a 16:9 card (Continue watching) that asks the server for landscape art.
-function mediaCard(m, wide = false) {
-  const sub = m.kind === "episode" ? `${m.show} · ${epCode(m)}` : m.kind === "track" ? (m.artist || "") : (yearOf(m) || "");
+// sub: replaces the usual line under the title (what the cards are sorted by).
+function mediaCard(m, wide = false, sub = null) {
+  sub = sub ?? (m.kind === "episode" ? `${m.show} · ${epCode(m)}` : m.kind === "track" ? (m.artist || "") : (yearOf(m) || ""));
   const prog = m.position && m.duration ? m.position / m.duration : 0;
   return `<div class="card" data-id="${m.id}">${thumbEl(`/api/media/${m.id}/thumb${wide === true ? "?wide=true" : ""}`, ICON[m.kind], prog, m.watched)}
     <div class="t">${esc(titleOf(m))}</div><div class="s">${esc(sub)}</div></div>`;
@@ -318,7 +322,7 @@ async function renderHome() {
   const h = await api("/api/home");
   let html = "";
   if (h.continue.length) html += `<h2>Continue watching</h2><div class="row wide">${h.continue.map(m => mediaCard(m, true)).join("")}</div>`;
-  if (h.recent.length) html += `<h2>Recently added</h2><div class="row">${h.recent.map(mediaCard).join("")}</div>`;
+  if (h.recent.length) html += `<h2>Recently added</h2><div class="row">${h.recent.map(m => mediaCard(m)).join("")}</div>`;
   if (!html) html = `<div class="empty">Your library is empty. Add <code>[[library]]</code> entries to <code>config.toml</code> and press ⟳ to scan.</div>`;
   view.innerHTML = html;
   view.querySelectorAll(".row.wide .thumb").forEach(t => t.classList.add("wide"));
@@ -332,13 +336,62 @@ function groupBy(items, key) {
 }
 const byName = (a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: "base"});
 
+/* ---------- sorting ---------- */
+// Same choices as the TV app, kept per library. Each starts its usual way (newest, longest,
+// unwatched first); pressing the selected one again reverses it.
+const SORTS = {title: false, added: true, year: true, length: true, unwatched: false}; // true: descending first
+function sortOf(lib) {
+  const [by, dir] = (localStorage[`sort:${lib}`] || "").split(":");
+  return by in SORTS ? {by, desc: dir === "desc"} : {by: "title", desc: false};
+}
+function sortLabel(o, by) {
+  const on = o.by === by;
+  if (by === "title") return on && o.desc ? "Z–A" : "A–Z";
+  if (by === "unwatched") return on && o.desc ? "Watched first" : "Unwatched first";
+  const name = {added: "Date added", year: "Year", length: "Length"}[by];
+  return on ? `${name} ${o.desc ? "↓" : "↑"}` : name;
+}
+// keys(x) -> {title, added, year, length, watched}. Missing values go last either way; ties go A–Z.
+function sortList(list, o, keys) {
+  const val = {added: k => k.added, year: k => k.year, length: k => k.length, unwatched: k => k.watched ? 1 : 0}[o.by];
+  const dir = o.desc ? -1 : 1;
+  return list.map(x => [x, keys(x)]).sort(([, a], [, b]) => {
+    let c = 0;
+    if (o.by === "title") c = dir * byName(a.title, b.title);
+    else {
+      const x = val(a), y = val(b);
+      c = x == null ? (y == null ? 0 : 1) : y == null ? -1 : dir * (x - y);
+    }
+    return c || byName(a.title, b.title);
+  }).map(([x]) => x);
+}
+// The line under a card when it shows what the cards are sorted by, or null.
+function sortSub(o, k) {
+  if (o.by === "added" && k.added) return "Added " + new Date(k.added * 1000).toLocaleDateString(undefined, {year: "numeric", month: "short", day: "numeric"});
+  if (o.by === "length" && k.length) return human(k.length);
+  return null;
+}
+const mediaKeys = m => ({title: titleOf(m), added: m.added_at || null, year: yearOf(m) || null, length: m.duration || null, watched: !!m.watched});
+const groupKeys = (title, items, newestYear) => {
+  const years = items.map(yearOf).filter(Boolean), added = items.map(m => m.added_at).filter(Boolean);
+  const length = items.reduce((t, m) => t + (m.duration || 0), 0);
+  return {
+    title,
+    added: added.length ? Math.max(...added) : null, // the newest episode or track
+    year: years.length ? (newestYear ? Math.max(...years) : Math.min(...years)) : null,
+    length: length || null,
+    watched: items.every(m => m.watched),
+  };
+};
+
 async function renderLibrary(name, tab) {
   const lib = libraries.find(l => l.name === name);
   if (!lib) return view.innerHTML = `<div class="empty">Unknown library.</div>`;
   const items = await libItems(name);
-  const movies = items.filter(m => m.kind === "movie").sort((a, b) => byName(titleOf(a), titleOf(b)));
+  const order = sortOf(name);
+  const movies = sortList(items.filter(m => m.kind === "movie"), order, mediaKeys);
   const shows = groupBy(items.filter(m => m.kind === "episode" || (m.kind === "video" && m.show)), m => m.show);
-  const videos = items.filter(m => m.kind === "video" && !m.show);
+  const videos = sortList(items.filter(m => m.kind === "video" && !m.show), order, mediaKeys);
   const albums = groupBy(items.filter(m => m.kind === "track"), m => `${m.artist || "Unknown artist"}\u0000${m.album || "Unknown album"}`);
 
   const sections = [];
@@ -351,25 +404,35 @@ async function renderLibrary(name, tab) {
 
   let html = `<h1>${esc(name)}</h1>`;
   if (sections.length > 1) html += `<div class="tabs">${sections.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>`;
+  html += `<div class="tabs sort"><span class="label">Sort</span>${Object.keys(SORTS).map(by =>
+    `<button data-sort="${by}" class="${by === order.by ? "on" : ""}">${sortLabel(order, by)}</button>`).join("")}</div>`;
   const L = enc(name);
-  if (tab === "movies") html += `<div class="grid">${movies.map(mediaCard).join("")}</div>`;
-  if (tab === "videos") html += `<div class="grid wide">${videos.map(mediaCard).join("")}</div>`;
+  if (tab === "movies") html += `<div class="grid">${movies.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
+  if (tab === "videos") html += `<div class="grid wide">${videos.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
   if (tab === "shows") {
-    const list = [...shows.entries()].sort((a, b) => byName(a[0], b[0]));
+    const list = sortList([...shows.entries()], order, ([show, eps]) => groupKeys(show, eps, false));
     html += `<div class="grid">${list.map(([show, eps]) => {
       const unwatched = eps.filter(e => !e.watched).length;
-      return groupCard(`#/show/${L}/${enc(show)}`, eps[0].id, ICON.show, show, `${eps.length} episodes${unwatched && unwatched < eps.length ? ` · ${unwatched} unwatched` : ""}`);
+      const sub = sortSub(order, groupKeys(show, eps, false)) ?? `${eps.length} episodes${unwatched && unwatched < eps.length ? ` · ${unwatched} unwatched` : ""}`;
+      return groupCard(`#/show/${L}/${enc(show)}`, eps[0].id, ICON.show, show, sub);
     }).join("")}</div>`;
   }
   if (tab === "albums") {
-    const list = [...albums.entries()].sort((a, b) => byName(a[0], b[0]));
+    // Ties sort by album, then artist.
+    const list = sortList([...albums.entries()], order, ([k, tracks]) => { const [artist, album] = k.split("\u0000"); return groupKeys(`${album} ${artist}`, tracks, true); });
     html += `<div class="grid square">${list.map(([k, tracks]) => {
       const [artist, album] = k.split("\u0000");
-      return groupCard(`#/album/${L}/${enc(artist)}/${enc(album)}`, tracks[0].id, ICON.album, album, artist);
+      const extra = sortSub(order, groupKeys(album, tracks, true));
+      return groupCard(`#/album/${L}/${enc(artist)}/${enc(album)}`, tracks[0].id, ICON.album, album, extra ? `${artist} · ${extra}` : artist);
     }).join("")}</div>`;
   }
   view.innerHTML = html;
   view.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => location.hash = `#/lib/${L}/${b.dataset.tab}`);
+  view.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
+    const by = b.dataset.sort;
+    localStorage[`sort:${name}`] = `${by}:${(by === order.by ? !order.desc : SORTS[by]) ? "desc" : "asc"}`;
+    renderLibrary(name, tab);
+  });
   bindCards(view);
 }
 
@@ -413,7 +476,7 @@ async function renderAlbum(lib, artist, album) {
 
 async function renderSearch(q) {
   const items = await api(`/api/media?q=${enc(q)}`);
-  view.innerHTML = `<h1>Results for “${esc(q)}”</h1>` + (items.length ? `<div class="grid">${items.map(mediaCard).join("")}</div>` : `<div class="empty">No matches.</div>`);
+  view.innerHTML = `<h1>Results for “${esc(q)}”</h1>` + (items.length ? `<div class="grid">${items.map(m => mediaCard(m)).join("")}</div>` : `<div class="empty">No matches.</div>`);
   bindCards(view);
 }
 
@@ -508,6 +571,30 @@ function autoMode(d) {
 }
 const stopHls = sid => fetch(`/api/hls/${sid}/stop`, {method: "POST", keepalive: true}).catch(() => {});
 
+/* ---------- volume boost ---------- */
+// Twice the volume (+6 dB), like the TV app: films mixed down from 5.1 to stereo come out
+// quiet. A limiter after the gain keeps loud scenes from distorting. The sound is routed
+// through Web Audio on first play (the page has been clicked by then, so it may start).
+// Not in Safari or on iOS (all WebKit, vendor "Apple"): WebKit's Web Audio output for HLS
+// streams is silent, so those keep the normal volume.
+const VOLUME_BOOST = 2;
+const WEBKIT_APPLE = navigator.vendor?.startsWith("Apple");
+let audioCtx = null;
+function boostAudio(el) {
+  if (WEBKIT_APPLE || el.boosted || !window.AudioContext) return;
+  try {
+    audioCtx ??= new AudioContext();
+    // The compressor adds its own makeup gain (Web Audio spec: 0.6 × the gain it takes off a
+    // full-scale signal): take it out of the boost so the total is VOLUME_BOOST.
+    const threshold = -3, ratio = 20;
+    const makeup = 10 ** (0.6 * -threshold * (1 - 1 / ratio) / 20);
+    const gain = new GainNode(audioCtx, {gain: VOLUME_BOOST / makeup});
+    const limiter = new DynamicsCompressorNode(audioCtx, {threshold, knee: 0, ratio, attack: 0.003, release: 0.25});
+    audioCtx.createMediaElementSource(el).connect(gain).connect(limiter).connect(audioCtx.destination);
+    el.boosted = true;
+  } catch (e) { console.warn("volume boost unavailable", e); }
+}
+
 /* ---------- shared transport (video + audio) ---------- */
 // For direct play the browser can seek natively. For remux/transcode the
 // stream always starts at `offset`, so seeking restarts ffmpeg at a new offset.
@@ -524,6 +611,7 @@ class Transport {
     vol.value = localStorage.volume ?? 1; el.volume = vol.value;
     vol.oninput = () => { el.volume = vol.value; localStorage.volume = vol.value; };
     el.addEventListener("timeupdate", () => this.tick());
+    el.addEventListener("play", () => { boostAudio(el); audioCtx?.resume(); });
     el.addEventListener("play", () => setIcon(this.r("play"), "pause", root.id === "audiobar" ? "Pause" : "Pause (Space)"));
     el.addEventListener("pause", () => { setIcon(this.r("play"), "play", root.id === "audiobar" ? "Play" : "Play (Space)"); this.save(); });
     el.addEventListener("loadedmetadata", () => this.tick());

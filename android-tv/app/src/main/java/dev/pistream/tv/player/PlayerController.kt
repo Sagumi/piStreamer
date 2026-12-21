@@ -1,6 +1,7 @@
 package dev.pistream.tv.player
 
 import android.content.Context
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.SystemClock
 import androidx.annotation.OptIn
@@ -19,6 +20,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -74,6 +76,20 @@ class PlayerController(
             // Subtitles stay off unless chosen.
             it.trackSelectionParameters = it.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
         }
+
+    /**
+     * Twice the volume (+6 dB), as films mixed down from 5.1 to stereo come out quiet. The
+     * effect's limiter keeps loud scenes from distorting. It works on sound the TV decodes:
+     * Dolby audio passed through to a soundbar or receiver is out of an app's reach.
+     */
+    private val boost: LoudnessEnhancer? = runCatching {
+        val sessionId = Util.generateAudioSessionIdV21(context)
+        player.setAudioSessionId(sessionId)
+        LoudnessEnhancer(sessionId).apply {
+            setTargetGain(VOLUME_BOOST_MB)
+            enabled = true
+        }
+    }.getOrNull() // some TVs don't offer the effect: play at the normal volume
 
     var detail by mutableStateOf<Detail?>(null); private set
     var mode by mutableStateOf(Mode.Direct); private set
@@ -442,5 +458,11 @@ class PlayerController(
         endSession()
         player.removeListener(this)
         player.release()
+        boost?.release()
+    }
+
+    private companion object {
+        /** In millibels: +600 mB ≈ 2× the amplitude. */
+        const val VOLUME_BOOST_MB = 600
     }
 }

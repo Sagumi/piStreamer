@@ -33,6 +33,8 @@ data class Media(
     val watched: Boolean,
     val tmdbTitle: String?,
     val tmdbYear: Int?,
+    /** When the server first saw the file (Unix seconds). */
+    val addedAt: Long? = null,
 ) {
     /** Movies use the matched TMDB title (the file name may be "movie.mp4"). */
     val displayTitle: String get() = if (kind == "movie" && tmdbTitle != null) tmdbTitle else title
@@ -240,6 +242,7 @@ class Api(base: String, user: String?, password: String?) {
             watched = o.optBoolean("watched"),
             tmdbTitle = o.stringOrNull("tmdb_title"),
             tmdbYear = o.intOrNull("tmdb_year"),
+            addedAt = o.optLong("added_at", 0L).takeIf { it > 0 },
         )
     }
 }
