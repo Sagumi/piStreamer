@@ -59,10 +59,13 @@ The binary is at `target/aarch64-unknown-linux-gnu/release/pistream`. For a 32-b
 Copy the binary and the `deploy/` folder plus `config.example.toml` to the Pi, then:
 
 ```bash
-sudo ./deploy/install.sh ./pistream
-sudo nano /etc/pistream/config.toml     # set your library paths
-sudo systemctl restart pistream
-journalctl -u pistream -f               # logs
+# On the Pi, from the repo folder:
+cargo build --release
+ls -lh target/release/pistream        # should be several MB
+sudo systemctl stop pistream
+sudo install -m 755 target/release/pistream /usr/local/bin/pistream
+sudo systemctl start pistream
+systemctl status pistream
 ```
 
 The service runs as a `pistream` system user. That user needs read access to your media folders.
