@@ -7,6 +7,7 @@ mod metadata;
 mod naming;
 mod probe;
 mod scanner;
+mod search;
 mod stream;
 mod subs;
 mod thumbs;

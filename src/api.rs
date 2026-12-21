@@ -158,14 +158,12 @@ async fn list_media(State(st): State<Arc<AppState>>, Query(q): Query<ListQuery>)
     let items = match (q.library, q.q.filter(|s| !s.trim().is_empty())) {
         (Some(lib), None) => query_media(&st, "m.library = ?1", vec![lib], tail).await?,
         (lib, Some(search)) => {
-            let like = format!("%{}%", search.trim().replace('%', "\\%").replace('_', "\\_"));
-            let cond = "(m.title LIKE ?1 ESCAPE '\\' OR m.show LIKE ?1 ESCAPE '\\' \
-                        OR m.artist LIKE ?1 ESCAPE '\\' OR m.album LIKE ?1 ESCAPE '\\' \
-                        OR d.title LIKE ?1 ESCAPE '\\') \
-                        AND (?2 = '' OR m.library = ?2)";
-            let mut items = query_media(&st, cond, vec![like, lib.unwrap_or_default()], "ORDER BY m.title COLLATE NOCASE LIMIT 300").await?;
-            items.truncate(300);
-            items
+            // Case- and accent-insensitive and typo-tolerant: done in Rust (see search.rs).
+            let items = query_media(&st, "?1 = '' OR m.library = ?1", vec![lib.unwrap_or_default()], "").await?;
+            // CPU work (a few ms per thousand items): keep it off the async threads.
+            tokio::task::spawn_blocking(move || crate::search::rank(items, &search, 300))
+                .await
+                .map_err(anyhow::Error::from)?
         }
         (None, None) => query_media(&st, "1", vec![], tail).await?,
     };
