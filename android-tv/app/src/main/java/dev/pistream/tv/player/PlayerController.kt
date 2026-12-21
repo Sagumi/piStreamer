@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.pistream.tv.Api
+import dev.pistream.tv.AudioTrack
 import dev.pistream.tv.Detail
 import dev.pistream.tv.Media
 import dev.pistream.tv.Prefs
@@ -101,6 +102,9 @@ class PlayerController(
     var fatal by mutableStateOf<String?>(null); private set
     var textChoices by mutableStateOf<List<TextChoice>>(emptyList()); private set
     var textSelected by mutableStateOf<String?>(null); private set
+    /** The audio track playing: its index among the file's audio tracks (the server's numbering). */
+    var audioSelected by mutableIntStateOf(0); private set
+    val audioChoices: List<AudioTrack> get() = detail?.audio.orEmpty()
     var upNext by mutableStateOf<Media?>(null); private set
     var upNextIn by mutableIntStateOf(0); private set
 
@@ -117,6 +121,10 @@ class PlayerController(
     private var retried = false
     private var retriedAt = 0.0
     private var textInitFor = -1L
+    /** The server converts the audio only because the chosen track can't be played directly. */
+    private var remuxForAudio = false
+    /** The track was picked (now, or by language last time) rather than being the file's default. */
+    private var audioChosen = false
     private var pausedAt = 0L
     private var seekJob: Job? = null
     private var upNextJob: Job? = null
@@ -148,6 +156,11 @@ class PlayerController(
             if (token != loadToken) return@launch
             detail = d
             textChoices = emptyList()
+            remuxForAudio = false
+            // The language picked last time, else the file's default track.
+            val byLang = prefs.audioLang.takeIf { it.isNotEmpty() }?.let { lang -> d.audio.firstOrNull { it.lang == lang } }
+            audioChosen = byLang != null
+            audioSelected = (byLang ?: d.audio.firstOrNull { it.default } ?: d.audio.firstOrNull())?.index ?: 0
             val from = start ?: d.media.position?.takeIf { !d.media.watched } ?: 0.0
             val m = Playback.choose(context, d.media, prefs.directPlay, d.ffmpeg)
             load(m, from)
@@ -163,6 +176,7 @@ class PlayerController(
         loading = true
         pendingSeek = startAt
         buffering = true
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
         if (m == Mode.Direct) {
             endSession()
             offset = 0.0
@@ -181,7 +195,7 @@ class PlayerController(
             val old = session
             session = null
             val r = try {
-                api.createHls(id, m.api, s + pad, old)
+                api.createHls(id, m.api, s + pad, old, audioSelected)
             } catch (e: Exception) {
                 if (token == loadToken) { loading = false; fatal = e.message }
                 return
@@ -273,8 +287,53 @@ class PlayerController(
     /** Switch mode by hand (from the settings panel), keeping the position. */
     fun switchMode(m: Mode) {
         if (m == mode) return
+        remuxForAudio = false
         val p = position()
         scope.launch { load(m, p) }
+    }
+
+    fun selectAudio(index: Int) {
+        if (index == audioSelected) return
+        audioSelected = index
+        audioChosen = true
+        audioChoices.firstOrNull { it.index == index }?.lang?.takeIf { it.isNotEmpty() }?.let { prefs.audioLang = it }
+        when {
+            // Direct play: the player switches tracks itself (or hands over to the server).
+            mode == Mode.Direct -> applyAudio(player.currentTracks)
+            // Converting only for the old track's sake: try direct play again.
+            remuxForAudio -> { remuxForAudio = false; val p = position(); scope.launch { load(Mode.Direct, p) } }
+            // The server converts the file: restart it with the other track.
+            else -> { val p = position(); scope.launch { load(mode, p) } }
+        }
+    }
+
+    /**
+     * Direct play: makes the player use the chosen audio track. If this TV can't decode it,
+     * the server converts the audio instead (returns true: the item is being reloaded).
+     */
+    private fun applyAudio(tracks: Tracks): Boolean {
+        val server = audioChoices
+        if (server.size < 2) return false
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (groups.isEmpty()) return false
+        // The player lists a file's audio tracks in the file's order, like the server. If it
+        // shows a different number of them, they can't be matched up safely.
+        val g = groups.getOrNull(audioSelected)?.takeIf { groups.size == server.size }
+        if (g != null && g.isTrackSupported(0)) {
+            if (!g.isSelected) {
+                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+            }
+            return false
+        }
+        // Unmatched and nobody asked for a particular track: leave the player's own choice.
+        if (g == null && !audioChosen && audioSelected == (server.firstOrNull { it.default } ?: server.first()).index) return false
+        if (detail?.ffmpeg != true) return false
+        val p = position()
+        showMessage("Converting this audio track on the server")
+        remuxForAudio = true
+        scope.launch { load(Mode.Remux, p) }
+        return true
     }
 
     fun selectText(choice: TextChoice?) {
@@ -389,6 +448,7 @@ class PlayerController(
                 scope.launch { load(if (videoBad) Mode.Transcode else Mode.Remux, p) }
                 return
             }
+            if (applyAudio(tracks)) return
         }
         val choices = mutableListOf<TextChoice>()
         for (g in tracks.groups) {

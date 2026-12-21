@@ -198,6 +198,8 @@ pub struct CreateQuery {
     start: Option<f64>,
     /// Session this one replaces (the player seeked); stopped first to free its slot.
     replace: Option<String>,
+    /// Which audio track to play (`index` from the media details); the first by default.
+    audio: Option<usize>,
 }
 
 /// POST /api/media/{id}/hls → { session, playlist }
@@ -230,7 +232,7 @@ pub async fn create(
     if audio_only {
         args.extend(["-map", "0:a:0", "-vn"].map(String::from));
     } else {
-        args.extend(stream::video_args(tc, &m, mode, true));
+        args.extend(stream::video_args(tc, &m, mode, true, q.audio.unwrap_or(0)));
     }
     args.extend(["-c:a", "aac", "-ac", "2", "-b:a", "160k"].map(String::from));
     args.extend([
@@ -246,7 +248,7 @@ pub async fn create(
         dir.join("index.m3u8").to_string_lossy().into_owned(),
     ]);
 
-    info!("HLS {mode:?} #{id} from {start:.0}s: {}", m.filename);
+    info!("HLS {mode:?} #{id} from {start:.0}s, audio track {}: {}", q.audio.unwrap_or(0), m.filename);
     let mut child = Command::new(&tc.ffmpeg)
         .args(&args)
         .stdin(Stdio::null())

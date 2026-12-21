@@ -79,8 +79,10 @@ data class Media(
 data class Library(val name: String, val kind: String, val count: Int, val online: Boolean)
 data class Home(val continueWatching: List<Media>, val recent: List<Media>)
 data class Subtitle(val index: Int, val label: String, val lang: String)
+/** An audio track of a video file; [index] is its position among the file's audio tracks. */
+data class AudioTrack(val index: Int, val label: String, val lang: String, val default: Boolean)
 data class Meta(val title: String?, val overview: String?, val year: Int?, val rating: Double?, val hasBackdrop: Boolean)
-data class Detail(val media: Media, val subtitles: List<Subtitle>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean)
+data class Detail(val media: Media, val subtitles: List<Subtitle>, val audio: List<AudioTrack>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean)
 data class Status(val version: String, val items: Int, val scanning: Boolean, val ffmpeg: Boolean, val tmdb: Boolean)
 data class HlsSession(val session: String, val playlist: String, val start: Double)
 
@@ -133,6 +135,9 @@ class Api(base: String, user: String?, password: String?) {
             subtitles = optJSONArray("subtitles")?.objects()?.map {
                 Subtitle(it.getInt("index"), it.optString("label"), it.optString("lang"))
             }.orEmpty(),
+            audio = optJSONArray("audio")?.objects()?.map {
+                AudioTrack(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("default"))
+            }.orEmpty(),
             next = longOrNull("next"),
             meta = optJSONObject("meta")?.let {
                 Meta(it.stringOrNull("title"), it.stringOrNull("overview"), it.intOrNull("year"),
@@ -146,8 +151,9 @@ class Api(base: String, user: String?, password: String?) {
     suspend fun keyframe(id: Long, t: Double): Double =
         JSONObject(get("/api/media/$id/keyframe?t=${"%.3f".format(Locale.ROOT, t)}")).optDouble("start", t)
 
-    suspend fun createHls(id: Long, mode: String, start: Double, replace: String?): HlsSession {
-        val q = "mode=$mode&start=${"%.3f".format(Locale.ROOT, start)}" + (replace?.let { "&replace=$it" } ?: "")
+    suspend fun createHls(id: Long, mode: String, start: Double, replace: String?, audio: Int = 0): HlsSession {
+        val q = "mode=$mode&start=${"%.3f".format(Locale.ROOT, start)}" + (replace?.let { "&replace=$it" } ?: "") +
+            (if (audio > 0) "&audio=$audio" else "")
         return JSONObject(request("POST", "/api/media/$id/hls?$q", null)).run {
             HlsSession(getString("session"), url(getString("playlist")), optDouble("start", start))
         }

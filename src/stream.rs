@@ -97,6 +97,8 @@ pub struct StreamQuery {
     mode: Option<Mode>,
     /// Start offset in seconds (seeking in a transcoded stream restarts ffmpeg).
     start: Option<f64>,
+    /// Which audio track to play (`index` from the media details); the first by default.
+    audio: Option<usize>,
 }
 
 /// A response body that owns the ffmpeg process: when the client disconnects the
@@ -173,8 +175,8 @@ pub fn input_args(start: f64, path: &str) -> Vec<String> {
 }
 
 /// Stream selection + video codec options for a video file (not audio-only).
-pub fn video_args(tc: &Transcode, m: &Media, mode: Mode, hls: bool) -> Vec<String> {
-    let mut args: Vec<String> = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"].map(String::from).into();
+pub fn video_args(tc: &Transcode, m: &Media, mode: Mode, hls: bool, audio: usize) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-map".into(), "0:v:0".into(), "-map".into(), format!("0:a:{audio}?"), "-sn".into(), "-dn".into()];
     if mode == Mode::Remux {
         args.extend(["-c:v", "copy"].map(String::from));
         if m.video_codec.as_deref() == Some("hevc") {
@@ -253,7 +255,7 @@ pub async fn stream(
         );
     } else {
         content_type = "video/mp4";
-        args.extend(video_args(tc, &m, mode, false));
+        args.extend(video_args(tc, &m, mode, false, q.audio.unwrap_or(0)));
         args.extend(
             [
                 "-c:a", "aac", "-ac", "2", "-b:a", "160k",

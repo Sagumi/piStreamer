@@ -193,10 +193,11 @@ body.audio main{padding-bottom:6rem}
       <button data-r="next" data-icon="next" title="Next episode" aria-label="Next episode"></button>
       <input class="vol" data-r="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
       <span class="grow"></span>
-      <button data-r="settings" data-icon="settings" title="Subtitles &amp; playback" aria-label="Subtitles and playback" aria-expanded="false"></button>
+      <button data-r="settings" data-icon="settings" title="Audio, subtitles &amp; playback" aria-label="Audio, subtitles and playback" aria-expanded="false"></button>
       <button data-r="fs" data-icon="fs" title="Fullscreen (F)" aria-label="Fullscreen"></button>
     </div>
     <div class="settings" data-r="panel" hidden>
+      <label data-r="audiorow">Audio <select data-r="audio"></select></label>
       <label data-r="subsrow">Subtitles <select data-r="subs"></select></label>
       <label>Playback <select data-r="mode"></select></label>
     </div>
@@ -605,6 +606,7 @@ function boostAudio(el) {
 class Transport {
   constructor(root, el) {
     this.root = root; this.el = el; this.offset = 0; this.media = null; this.mode = "direct";
+    this.audio = 0; // audio track index for remux/transcode (see the media details' "audio")
     this.r = n => root.querySelector(`[data-r=${n}]`);
     this.seeking = false;
     const seek = this.r("seek");
@@ -640,7 +642,7 @@ class Transport {
       }
       // ffmpeg needs a small margin past the keyframe or it falls back to the previous one.
       const pad = mode === "remux" && start > 0 ? 0.25 : 0;
-      const query = `mode=${mode}&start=${(start + pad).toFixed(3)}`;
+      const query = `mode=${mode}&start=${(start + pad).toFixed(3)}${this.audio ? `&audio=${this.audio}` : ""}`;
       if (USE_HLS) {
         // Replacing the previous session frees its transcoding slot first.
         const old = this.hlsSession; this.hlsSession = null;
@@ -701,10 +703,34 @@ async function playVideo(id, detail, startAt) {
   $(".title", playerEl).textContent = m.kind === "episode" ? `${showOf(m)} · ${epCode(m)} · ${m.title}` : titleOf(m);
   const modeSel = vt.r("mode");
   const modes = d.ffmpeg ? ["direct", "remux", "transcode"] : ["direct"];
-  const mode = autoMode(d);
-  modeSel.innerHTML = modes.map(x => `<option value="${x}">${x}${x === mode ? " (auto)" : ""}</option>`).join("");
+  const auto = autoMode(d);
+  modeSel.innerHTML = modes.map(x => `<option value="${x}">${x}${x === auto ? " (auto)" : ""}</option>`).join("");
+  // Audio track: the language picked last time, else the file's default. Browsers only
+  // play a file's first track, so another one needs the server (remux: video copied,
+  // audio converted; cheap). Without ffmpeg there is no choice to offer.
+  const tracks = d.ffmpeg ? d.audio || [] : [];
+  const audioSel = vt.r("audio");
+  audioSel.innerHTML = tracks.map(t => `<option value="${t.index}">${esc(t.label)}</option>`).join("");
+  vt.r("audiorow").style.display = tracks.length > 1 ? "" : "none";
+  const pick = tracks.find(t => localStorage.audioLang && t.lang === localStorage.audioLang) || tracks.find(t => t.default) || tracks[0];
+  vt.audio = pick?.index ?? 0;
+  audioSel.value = vt.audio;
+  const modeFor = base => base === "direct" && vt.audio !== 0 ? "remux" : base;
+  const mode = modeFor(auto);
   modeSel.value = mode;
-  modeSel.onchange = () => vt.load(m, modeSel.value, vt.position());
+  modeSel.onchange = () => {
+    // Direct play means the file's first track.
+    if (modeSel.value === "direct" && vt.audio !== 0) { vt.audio = 0; audioSel.value = 0; }
+    vt.load(m, modeSel.value, vt.position());
+  };
+  audioSel.onchange = () => {
+    vt.audio = Number(audioSel.value);
+    const t = tracks.find(t => t.index === vt.audio);
+    if (t?.lang) localStorage.audioLang = t.lang;
+    const next = vt.audio === 0 && vt.mode === "remux" && auto === "direct" ? "direct" : modeFor(vt.mode);
+    modeSel.value = next;
+    vt.load(m, next, vt.position());
+  };
   const subSel = vt.r("subs");
   subSel.innerHTML = `<option value="">Subtitles off</option>` + d.subtitles.map(s => `<option value="${s.index}">${esc(s.label)}</option>`).join("");
   vt.r("subsrow").style.display = d.subtitles.length ? "" : "none";

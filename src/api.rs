@@ -174,6 +174,12 @@ async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> A
     let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
     let decision = stream::decide(&m);
     let subtitles = subs::list(&m.path);
+    // Audio tracks to choose from (video files only; music has one).
+    let audio = if st.ffprobe_ok && !stream::is_audio_only(&m) {
+        crate::probe::audio_tracks(&st.cfg.transcode.ffprobe, &m.path, m.mtime).await
+    } else {
+        vec![]
+    };
     // Episodes of the same show, for "next episode".
     let siblings: Vec<i64> = if m.kind == "episode" {
         let (lib, show) = (m.library.clone(), m.show.clone());
@@ -196,6 +202,7 @@ async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> A
         "media": m,
         "playback": decision,
         "subtitles": subtitles,
+        "audio": audio,
         "next": next,
         "meta": meta,
         "ffmpeg": st.ffmpeg_ok,

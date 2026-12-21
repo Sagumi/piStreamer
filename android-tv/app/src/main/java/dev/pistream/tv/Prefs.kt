@@ -42,6 +42,11 @@ class Prefs(context: Context) {
         get() = sp.getString("subtitle_lang", "").orEmpty()
         set(v) = sp.edit().putString("subtitle_lang", v).apply()
 
+    /** Language of the last audio track picked ("" = none yet), chosen again for the next video. */
+    var audioLang: String
+        get() = sp.getString("audio_lang", "").orEmpty()
+        set(v) = sp.edit().putString("audio_lang", v).apply()
+
     /** How a library's cards are sorted, as saved by [dev.pistream.tv.ui.SortOrder.encode] ("" = A–Z). */
     fun sort(library: String): String = sp.getString("sort:$library", "").orEmpty()
     fun setSort(library: String, value: String) = sp.edit().putString("sort:$library", value).apply()

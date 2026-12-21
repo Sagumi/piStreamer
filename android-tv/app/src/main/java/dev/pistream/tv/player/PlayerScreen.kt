@@ -284,7 +284,7 @@ private fun Controls(
                     if (c.hasNext) CtlButton({ c.next() }) { Icon(PiIcons.next, "Next", Modifier.size(26.dp)) }
                 }
                 CtlButton(onPanel, Modifier.align(Alignment.CenterEnd).focusRequester(settingsBtn)) {
-                    Icon(PiIcons.settings, "Subtitles and playback", Modifier.size(26.dp))
+                    Icon(PiIcons.settings, "Audio, subtitles and playback", Modifier.size(26.dp))
                 }
             }
         }
@@ -336,7 +336,7 @@ private fun SeekBar(pos: Double, dur: Double, fr: FocusRequester, onSkip: (Doubl
     }
 }
 
-/** Subtitles and playback mode. */
+/** Audio track, subtitles and playback mode. */
 @Composable
 private fun PlaybackPanel(c: PlayerController) {
     val first = remember { FocusRequester() }
@@ -345,8 +345,18 @@ private fun PlaybackPanel(c: PlayerController) {
             Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(400.dp).background(Pi.panel),
             contentPadding = PaddingValues(24.dp),
         ) {
+            val audio = c.audioChoices
+            if (audio.size > 1) {
+                item { PanelHeading("Audio") }
+                items(audio, key = { "audio${it.index}" }) { t ->
+                    Option(t.label, c.audioSelected == t.index, if (t.index == audio.first().index) Modifier.focusRequester(first) else Modifier) {
+                        c.selectAudio(t.index)
+                    }
+                }
+                item { Spacer(Modifier.height(18.dp)) }
+            }
             item { PanelHeading("Subtitles") }
-            item { Option("Off", c.textSelected == null, Modifier.focusRequester(first)) { c.selectText(null) } }
+            item { Option("Off", c.textSelected == null, if (audio.size > 1) Modifier else Modifier.focusRequester(first)) { c.selectText(null) } }
             items(c.textChoices, key = { it.key }) { t -> Option(t.label, c.textSelected == t.key) { c.selectText(t) } }
             if (c.textChoices.isEmpty()) {
                 item { Text("No subtitles for this one.", color = Pi.muted, modifier = Modifier.padding(12.dp)) }
