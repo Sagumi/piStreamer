@@ -19,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
+import coil3.network.cachecontrol.CacheControlCacheStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import dev.pistream.tv.player.PlayerActivity
@@ -105,6 +107,7 @@ class Nav(start: Screen) {
 class MainActivity : ComponentActivity() {
     private lateinit var app: AppModel
 
+    @OptIn(ExperimentalCoilApi::class, kotlin.time.ExperimentalTime::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = AppModel(Prefs(this))
@@ -116,7 +119,13 @@ class MainActivity : ComponentActivity() {
                 }
                 .build()
             ImageLoader.Builder(ctx)
-                .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
+                // By default Coil keeps a downloaded image forever and ignores the server's
+                // Cache-Control: a poster that changed on the server (new TMDB match, or a
+                // rebuilt library reusing ids) stayed wrong on the TV. Follow the server's rules,
+                // like the browser does.
+                .components {
+                    add(OkHttpNetworkFetcherFactory(callFactory = { client }, cacheStrategy = { CacheControlCacheStrategy() }))
+                }
                 .crossfade(true)
                 .build()
         }

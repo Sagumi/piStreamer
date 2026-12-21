@@ -4,7 +4,10 @@
 set -euo pipefail
 
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
-ADB="$SDK/platform-tools/adb"
+# Always name the emulator's serial: a real TV connected over adb must never be the target
+# (adb -e is not enough, it also matches devices connected over the network).
+SERIAL="emulator-5554"
+ADB=("$SDK/platform-tools/adb" -s "$SERIAL")
 EMULATOR="$SDK/emulator/emulator"
 AVD="TV_Lite"
 UNIT="tv-emulator"
@@ -33,11 +36,12 @@ else
 fi
 
 echo "==> Waiting for boot"
-"$ADB" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+"${ADB[@]}" wait-for-device
+"${ADB[@]}" shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
 
 echo "==> Installing"
-"$ADB" install -r "$APK"
+"${ADB[@]}" install -r "$APK"
 
 echo "==> Launching"
-"$ADB" shell monkey -p "$PKG" -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1
+"${ADB[@]}" shell monkey -p "$PKG" -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1
 echo "Done. Stop the emulator with: $0 --stop"

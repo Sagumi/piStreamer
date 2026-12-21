@@ -61,4 +61,6 @@ dependencies {
     // Posters and backdrops. (Coil 3.5+ needs a newer Kotlin than this build uses.)
     implementation("io.coil-kt.coil3:coil-compose:3.4.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.4.0")
+    // Honour the server's Cache-Control, so a changed poster replaces the cached one.
+    implementation("io.coil-kt.coil3:coil-network-cache-control:3.4.0")
 }
