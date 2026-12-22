@@ -80,12 +80,14 @@ struct Credits {
 
 #[derive(Debug, Deserialize)]
 struct Named {
+    id: Option<i64>,
     name: String,
     profile_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CastEntry {
+    id: Option<i64>,
     name: String,
     character: Option<String>,
     order: Option<i64>,
@@ -94,6 +96,7 @@ struct CastEntry {
 
 #[derive(Debug, Deserialize)]
 struct CrewEntry {
+    id: Option<i64>,
     name: String,
     job: Option<String>,
     profile_path: Option<String>,
@@ -113,6 +116,9 @@ pub struct People {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Person {
+    /// TMDB's person id, for a link to their page.
+    #[serde(default)]
+    pub id: Option<i64>,
     pub name: String,
     /// Stored: TMDB's file name. Sent to clients: the server URL for it (see `get`).
     pub photo: Option<String>,
@@ -120,6 +126,8 @@ pub struct Person {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Role {
+    #[serde(default)]
+    pub id: Option<i64>,
     pub name: String,
     pub character: Option<String>,
     pub photo: Option<String>,
@@ -163,16 +171,17 @@ impl From<Details> for People {
         let mut directors: Vec<Person> = Vec::new();
         for c in d.credits.crew {
             if c.job.as_deref() == Some("Director") && !directors.iter().any(|p| p.name == c.name) {
-                directors.push(Person { name: c.name, photo: photo_name(c.profile_path) });
+                directors.push(Person { id: c.id, name: c.name, photo: photo_name(c.profile_path) });
             }
         }
         People {
             directors,
-            creators: d.created_by.into_iter().map(|p| Person { name: p.name, photo: photo_name(p.profile_path) }).collect(),
+            creators: d.created_by.into_iter().map(|p| Person { id: p.id, name: p.name, photo: photo_name(p.profile_path) }).collect(),
             cast: cast
                 .into_iter()
                 .take(TOP_CAST)
                 .map(|c| Role {
+                    id: c.id,
                     name: c.name,
                     character: c.character.filter(|s| !s.trim().is_empty()),
                     photo: photo_name(c.profile_path),
@@ -581,7 +590,7 @@ mod tests {
     fn people_from_credits() {
         let d: Details = serde_json::from_str(
             r#"{"id": 1, "credits": {
-                "cast": [{"name": "B", "character": "Second", "order": 1}, {"name": "A", "character": "First", "order": 0, "profile_path": "/a1.jpg"},
+                "cast": [{"name": "B", "character": "Second", "order": 1}, {"id": 7, "name": "A", "character": "First", "order": 0, "profile_path": "/a1.jpg"},
                          {"name": "C", "character": "", "order": 2}],
                 "crew": [{"name": "D1", "job": "Director", "profile_path": "/../etc/passwd"}, {"name": "W", "job": "Writer"}, {"name": "D1", "job": "Director"},
                          {"name": "D2", "job": "Director"}]}}"#,
@@ -593,6 +602,7 @@ mod tests {
         assert_eq!(p.directors[0].photo, None); // not a plain file name: dropped
         assert!(p.creators.is_empty());
         assert_eq!(p.cast[0].photo.as_deref(), Some("a1.jpg"));
+        assert_eq!((p.cast[0].id, p.cast[1].id), (Some(7), None));
         assert_eq!(p.clone().with_urls().cast[0].photo.as_deref(), Some("/api/photo/a1.jpg"));
         let cast: Vec<_> = p.cast.iter().map(|r| (r.name.as_str(), r.character.as_deref())).collect();
         assert_eq!(cast, [("A", Some("First")), ("B", Some("Second")), ("C", None)]);

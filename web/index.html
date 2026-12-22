@@ -100,6 +100,7 @@ footer a{text-decoration:underline}
 #modal .people{margin-top:1.2rem}
 #modal .people h3{font-size:1rem;margin:0 0 .5rem}
 #modal .castrow{display:flex;gap:.7rem;overflow-x:auto;padding:.1rem .1rem .7rem;scroll-snap-type:x proximity;overscroll-behavior-x:contain}
+#modal a.pc{color:inherit;text-decoration:none}#modal a.pc:hover{box-shadow:0 0 0 2px var(--accent),0 2px 8px #0005}
 #modal .pc{flex:none;width:108px;scroll-snap-align:start;background:#0004;border-radius:10px;overflow:hidden;box-shadow:0 2px 8px #0005}
 #modal .pc .ph{aspect-ratio:2/3;background:#2a2f3a;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:1.5rem;font-weight:600}
 #modal .pc img{width:100%;height:100%;object-fit:cover;display:block}
@@ -539,10 +540,10 @@ async function openDetail(id) {
                 ...(t?.creators || []).map(p => ({...p, character: "Creator"})), ...(t?.cast || [])];
   const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join("").toUpperCase();
   const people = crew.length ? `<div class="people"><h3>Cast &amp; crew</h3><div class="castrow">${crew.map(p => `
-      <div class="pc" title="${esc(p.name)}${p.character ? ` — ${esc(p.character)}` : ""}">
+      <${p.id ? `a href="https://www.themoviedb.org/person/${+p.id}" target="_blank" rel="noopener"` : "div"} class="pc" title="${esc(p.name)}${p.character ? ` — ${esc(p.character)}` : ""}${p.id ? " · open on themoviedb.org" : ""}">
         <div class="ph" data-i="${esc(initials(p.name))}">${p.photo ? `<img src="${p.photo}" alt="" loading="lazy" onerror="this.parentNode.textContent = this.parentNode.dataset.i">` : esc(initials(p.name))}</div>
         <div class="nm">${esc(p.name)}</div><div class="ch">${esc(p.character || "")}</div>
-      </div>`).join("")}</div></div>` : "";
+      </${p.id ? "a" : "div"}>`).join("")}</div></div>` : "";
   const tmdbLink = t ? ` · <a href="${t.url}" target="_blank" rel="noopener" title="Open this ${t.media_type === "tv" ? "show" : "movie"} on themoviedb.org">TMDB ↗</a>` : "";
   const heading = m.kind === "episode" ? `<div class="muted">${esc(showOf(m))} · ${epCode(m)}</div><h1>${esc(m.title)}</h1>` : `<h1>${esc(titleOf(m))}</h1>`;
   const resume = m.position > 0 && !m.watched;
