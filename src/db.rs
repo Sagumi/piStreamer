@@ -75,6 +75,13 @@ impl Db {
                  CREATE INDEX IF NOT EXISTS media_meta_key ON media(meta_key);",
             )?;
         }
+        // Added later: director/creators and top-billed cast, as JSON (see metadata::People).
+        let has_people = conn
+            .prepare("SELECT 1 FROM pragma_table_info('metadata') WHERE name = 'people'")?
+            .exists([])?;
+        if !has_people {
+            conn.execute_batch("ALTER TABLE metadata ADD COLUMN people TEXT;")?;
+        }
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 

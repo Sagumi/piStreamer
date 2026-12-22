@@ -96,6 +96,12 @@ footer a{text-decoration:underline}
 #modal .box.backdrop{background-image:linear-gradient(rgba(24,27,34,.55),var(--panel) 340px),var(--backdrop);padding-top:8rem}
 #modal .poster{width:200px;flex:none}
 #modal .meta{color:var(--muted);margin:.3rem 0 .9rem}
+#modal .people{margin:-.2rem 0 1rem;line-height:1.5}
+#modal .people .k{color:var(--muted);margin-right:.35rem}
+#modal .cast{display:grid;grid-template-columns:repeat(auto-fill,minmax(11.5rem,1fr));gap:.15rem 1rem;margin-top:.35rem;font-size:.92em}
+#modal .cast div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#modal .cast .as{color:var(--muted)}
+#modal .meta a{color:inherit}
 #modal .tech{font-size:.82em;color:var(--muted);margin-top:1rem;line-height:1.7}
 #modal .actions{display:flex;gap:.5rem;flex-wrap:wrap}
 #modal .x{position:absolute;top:.6rem;right:.6rem;border:0;background:none;font-size:1.4rem}
@@ -523,11 +529,19 @@ async function openDetail(id) {
   const rating = t?.rating ? `<span class="rating">★ ${t.rating.toFixed(1)}</span> · ` : "";
   // For an episode, the overview is the show's; label it so.
   const overview = t?.overview ? `<p class="overview">${m.kind === "episode" ? `<span class="muted">${esc(t.title || m.show)}:</span> ` : ""}${esc(t.overview)}</p>` : "";
+  // Director (a show's creators) and top-billed cast. For an episode they are the show's.
+  const crew = t?.directors?.length ? ["Director", t.directors] : t?.creators?.length ? ["Created by", t.creators] : null;
+  const people = t && (crew || t.cast?.length) ? `<div class="people">
+      ${crew ? `<div><span class="k">${crew[0]}</span>${esc(crew[1].join(", "))}</div>` : ""}
+      ${t.cast?.length ? `<div><span class="k">Cast</span></div><div class="cast">${t.cast.map(c =>
+        `<div title="${esc(c.name)}${c.character ? ` as ${esc(c.character)}` : ""}">${esc(c.name)}${c.character ? ` <span class="as">${esc(c.character)}</span>` : ""}</div>`).join("")}</div>` : ""}
+    </div>` : "";
+  const tmdbLink = t ? ` · <a href="${t.url}" target="_blank" rel="noopener" title="Open this ${t.media_type === "tv" ? "show" : "movie"} on themoviedb.org">TMDB ↗</a>` : "";
   const heading = m.kind === "episode" ? `<div class="muted">${esc(showOf(m))} · ${epCode(m)}</div><h1>${esc(m.title)}</h1>` : `<h1>${esc(titleOf(m))}</h1>`;
   const resume = m.position > 0 && !m.watched;
   $(".box", modal).innerHTML = `<button class="x">✕</button>
     <div class="poster ${m.kind === "movie" ? "" : "wide"}">${thumbEl(`/api/media/${m.id}/thumb`, ICON[m.kind])}</div>
-    <div style="flex:1;min-width:0">${heading}<div class="meta">${rating}${esc(meta)}</div>${overview}
+    <div style="flex:1;min-width:0">${heading}<div class="meta">${rating}${esc(meta)}${tmdbLink}</div>${overview}${people}
       <div class="actions">
         <button class="primary withicon" data-a="play">${withPlay(resume ? `Resume from ${fmt(m.position)}` : "Play")}</button>
         ${resume ? `<button data-a="restart">Start over</button>` : ""}

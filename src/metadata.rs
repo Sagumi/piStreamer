@@ -3,6 +3,8 @@
 //! Every movie and every show gets a `meta_key` at scan time (see `naming::meta_key`).
 //! After a scan, each key without metadata is looked up once and the answer is cached
 //! in the `metadata` table, including "not found" (retried after 30 days).
+//! The director (or a show's creators) and top-billed cast come from a second request
+//! per title, made once (`metadata.people`).
 //! Images are downloaded the first time they're shown and kept in `data_dir/meta/`.
 
 use crate::config;
@@ -17,6 +19,8 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 const RETRY_NOT_FOUND_SECS: i64 = 30 * 24 * 3600;
+/// How many cast members to keep, in billing order (TMDB's own page shows about this many).
+const TOP_CAST: usize = 10;
 
 pub struct Tmdb {
     client: reqwest::Client,
@@ -57,6 +61,81 @@ impl Item {
     }
 }
 
+/// The parts of /movie/{id} and /tv/{id}?append_to_response=credits used for `People`.
+#[derive(Debug, Deserialize)]
+struct Details {
+    #[serde(default)]
+    created_by: Vec<Named>,
+    #[serde(default)]
+    credits: Credits,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Credits {
+    #[serde(default)]
+    cast: Vec<CastEntry>,
+    #[serde(default)]
+    crew: Vec<CrewEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CastEntry {
+    name: String,
+    character: Option<String>,
+    order: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CrewEntry {
+    name: String,
+    job: Option<String>,
+}
+
+/// Who made it and who is in it; stored as JSON in `metadata.people`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct People {
+    #[serde(default)]
+    pub directors: Vec<String>,
+    /// A show's creators (shows have no single director).
+    #[serde(default)]
+    pub creators: Vec<String>,
+    #[serde(default)]
+    pub cast: Vec<Role>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Role {
+    pub name: String,
+    pub character: Option<String>,
+}
+
+impl From<Details> for People {
+    fn from(d: Details) -> Self {
+        let mut cast = d.credits.cast;
+        cast.sort_by_key(|c| c.order.unwrap_or(i64::MAX)); // stable: TMDB's order otherwise
+        let mut directors: Vec<String> = Vec::new();
+        for c in d.credits.crew {
+            if c.job.as_deref() == Some("Director") && !directors.contains(&c.name) {
+                directors.push(c.name);
+            }
+        }
+        People {
+            directors,
+            creators: d.created_by.into_iter().map(|p| p.name).collect(),
+            cast: cast
+                .into_iter()
+                .take(TOP_CAST)
+                .map(|c| Role { name: c.name, character: c.character.filter(|s| !s.trim().is_empty()) })
+                .collect(),
+        }
+    }
+}
+
 /// What the API returns for an item's metadata.
 #[derive(Debug, Clone, Serialize)]
 pub struct Meta {
@@ -68,6 +147,8 @@ pub struct Meta {
     pub rating: Option<f64>,
     pub has_backdrop: bool,
     pub url: String,
+    #[serde(flatten)]
+    pub people: People,
 }
 
 /// The lookup a `meta_key` describes.
@@ -130,6 +211,11 @@ impl Tmdb {
             404 => bail!(NotFound),
             code => bail!("TMDB answered HTTP {code}"),
         }
+    }
+
+    async fn people(&self, media_type: &str, id: i64) -> Result<People> {
+        let d: Details = self.get(&format!("/{media_type}/{id}"), &[("append_to_response", "credits".to_string())]).await?;
+        Ok(d.into())
     }
 
     async fn lookup(&self, q: &Query<'_>) -> Result<Option<(String, Item)>> {
@@ -213,9 +299,14 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
             .collect::<rusqlite::Result<_>>()?)
         })
         .await?;
-    if keys.is_empty() {
+    if !keys.is_empty() && !lookup_all(st, tmdb, keys).await? {
         return Ok(());
     }
+    fetch_people(st, tmdb).await
+}
+
+/// Returns false when it stopped early (bad key, network trouble).
+async fn lookup_all(st: &AppState, tmdb: &Tmdb, keys: Vec<String>) -> Result<bool> {
     info!("fetching TMDB metadata for {} titles", keys.len());
     let (mut found, mut missing) = (0, 0);
     for key in keys {
@@ -224,11 +315,11 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
             Ok(r) => r,
             Err(e) if e.is::<Unauthorized>() => {
                 warn!("{e}");
-                return Ok(());
+                return Ok(false);
             }
             Err(e) => {
                 warn!("TMDB lookup for {key:?} failed, will retry after the next scan: {e:#}");
-                break;
+                return Ok(false);
             }
         };
         if result.is_some() { found += 1 } else { missing += 1 }
@@ -262,6 +353,43 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
     info!("TMDB: {found} matched, {missing} not found");
+    Ok(true)
+}
+
+/// Fetches director/creators and cast for every matched title that has none yet
+/// (new matches, and everything matched before this was added).
+async fn fetch_people(st: &AppState, tmdb: &Tmdb) -> Result<()> {
+    let todo: Vec<(String, String, i64)> = st
+        .db
+        .call(|c| {
+            Ok(c.prepare("SELECT key, media_type, tmdb_id FROM metadata WHERE tmdb_id IS NOT NULL AND people IS NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await?;
+    if todo.is_empty() {
+        return Ok(());
+    }
+    info!("fetching TMDB cast and crew for {} titles", todo.len());
+    for (key, media_type, id) in todo {
+        let people = match tmdb.people(&media_type, id).await {
+            Ok(p) => p,
+            // Gone from TMDB: store nothing, so it isn't asked again.
+            Err(e) if e.is::<NotFound>() => People::default(),
+            Err(e) => {
+                warn!("TMDB cast and crew for {key:?} failed, will retry after the next scan: {e:#}");
+                break;
+            }
+        };
+        let json = serde_json::to_string(&people)?;
+        st.db
+            .call(move |c| {
+                c.execute("UPDATE metadata SET people = ?1 WHERE key = ?2", params![json, key])?;
+                Ok(())
+            })
+            .await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
     Ok(())
 }
 
@@ -270,7 +398,7 @@ pub async fn get(st: &AppState, meta_key: Option<String>) -> Result<Option<Meta>
     st.db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT tmdb_id, media_type, title, overview, year, rating, backdrop_path IS NOT NULL \
+                "SELECT tmdb_id, media_type, title, overview, year, rating, backdrop_path IS NOT NULL, people \
                  FROM metadata WHERE key = ?1 AND tmdb_id IS NOT NULL",
                 [&key],
                 |r| {
@@ -285,6 +413,10 @@ pub async fn get(st: &AppState, meta_key: Option<String>) -> Result<Option<Meta>
                         year: r.get(4)?,
                         rating: r.get(5)?,
                         has_backdrop: r.get(6)?,
+                        people: r
+                            .get::<_, Option<String>>(7)?
+                            .and_then(|j| serde_json::from_str(&j).ok())
+                            .unwrap_or_default(),
                     })
                 },
             )
@@ -376,6 +508,26 @@ mod tests {
         assert_eq!(best_match(r, "Alien", Some(2030)).unwrap().id, 2);
         let r = vec![item(7, "Something Else", "2001-01-01")];
         assert_eq!(best_match(r, "No Exact Match", None).unwrap().id, 7);
+    }
+
+    #[test]
+    fn people_from_credits() {
+        let d: Details = serde_json::from_str(
+            r#"{"id": 1, "credits": {
+                "cast": [{"name": "B", "character": "Second", "order": 1}, {"name": "A", "character": "First", "order": 0},
+                         {"name": "C", "character": "", "order": 2}],
+                "crew": [{"name": "D1", "job": "Director"}, {"name": "W", "job": "Writer"}, {"name": "D1", "job": "Director"},
+                         {"name": "D2", "job": "Director"}]}}"#,
+        )
+        .unwrap();
+        let p = People::from(d);
+        assert_eq!(p.directors, ["D1", "D2"]);
+        assert!(p.creators.is_empty());
+        let cast: Vec<_> = p.cast.iter().map(|r| (r.name.as_str(), r.character.as_deref())).collect();
+        assert_eq!(cast, [("A", Some("First")), ("B", Some("Second")), ("C", None)]);
+        // A show: creators, no credits block at all.
+        let p = People::from(serde_json::from_str::<Details>(r#"{"created_by": [{"name": "V"}]}"#).unwrap());
+        assert_eq!(p.creators, ["V"]);
     }
 
     #[test]

@@ -29,7 +29,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import dev.pistream.tv.Meta
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ListItem
@@ -102,6 +106,7 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
                         Text(it, style = MaterialTheme.typography.bodyLarge, maxLines = 6, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = 760.dp))
                     }
+                    if (meta != null) People(meta)
                     Spacer(Modifier.height(28.dp))
                     val resumeAt = m.position?.takeIf { it > 5 && !m.watched }
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusRequester(mem.fallback)) {
@@ -123,6 +128,42 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
             }
         }
         FocusOnShow(mem)
+    }
+}
+
+/** Director (a show's creators), top-billed cast with their roles, and the TMDB address. */
+@Composable
+private fun People(meta: Meta) {
+    val crew = when {
+        meta.directors.isNotEmpty() -> "Director" to meta.directors
+        meta.creators.isNotEmpty() -> "Created by" to meta.creators
+        else -> null
+    }
+    val label = SpanStyle(color = Pi.muted)
+    val style = MaterialTheme.typography.bodyMedium
+    val width = Modifier.widthIn(max = 760.dp)
+    if (crew != null) {
+        Spacer(Modifier.height(14.dp))
+        Text(buildAnnotatedString {
+            withStyle(label) { append(crew.first + "   ") }
+            append(crew.second.joinToString(", "))
+        }, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = width)
+    }
+    if (meta.cast.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        Text(buildAnnotatedString {
+            withStyle(label) { append("Cast   ") }
+            meta.cast.forEachIndexed { i, r ->
+                if (i > 0) append(",  ")
+                append(r.name)
+                r.character?.let { withStyle(label) { append(" ($it)") } }
+            }
+        }, style = style, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = width)
+    }
+    // The TV can't open web pages: show the address, to type on a phone or computer.
+    meta.url?.let {
+        Spacer(Modifier.height(6.dp))
+        Text(it.removePrefix("https://www."), color = Pi.muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 

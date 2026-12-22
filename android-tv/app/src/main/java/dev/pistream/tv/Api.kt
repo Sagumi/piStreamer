@@ -81,7 +81,17 @@ data class Home(val continueWatching: List<Media>, val recent: List<Media>)
 data class Subtitle(val index: Int, val label: String, val lang: String)
 /** An audio track of a video file; [index] is its position among the file's audio tracks. */
 data class AudioTrack(val index: Int, val label: String, val lang: String, val default: Boolean)
-data class Meta(val title: String?, val overview: String?, val year: Int?, val rating: Double?, val hasBackdrop: Boolean)
+data class Meta(
+    val title: String?, val overview: String?, val year: Int?, val rating: Double?, val hasBackdrop: Boolean,
+    /** The TMDB page. */
+    val url: String?,
+    val directors: List<String> = emptyList(),
+    /** A show's creators (shows have no single director). */
+    val creators: List<String> = emptyList(),
+    /** Top-billed cast, in billing order. */
+    val cast: List<Role> = emptyList(),
+)
+data class Role(val name: String, val character: String?)
 data class Detail(val media: Media, val subtitles: List<Subtitle>, val audio: List<AudioTrack>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean)
 data class Status(val version: String, val items: Int, val scanning: Boolean, val ffmpeg: Boolean, val tmdb: Boolean)
 data class HlsSession(val session: String, val playlist: String, val start: Double)
@@ -141,7 +151,9 @@ class Api(base: String, user: String?, password: String?) {
             next = longOrNull("next"),
             meta = optJSONObject("meta")?.let {
                 Meta(it.stringOrNull("title"), it.stringOrNull("overview"), it.intOrNull("year"),
-                    it.doubleOrNull("rating"), it.optBoolean("has_backdrop"))
+                    it.doubleOrNull("rating"), it.optBoolean("has_backdrop"), it.stringOrNull("url"),
+                    directors = it.strings("directors"), creators = it.strings("creators"),
+                    cast = it.optJSONArray("cast")?.objects()?.map { c -> Role(c.optString("name"), c.stringOrNull("character")?.ifBlank { null }) }.orEmpty())
             },
             ffmpeg = optBoolean("ffmpeg", true),
         )
@@ -257,6 +269,7 @@ class Api(base: String, user: String?, password: String?) {
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun JSONObject.stringOrNull(k: String): String? = if (isNull(k)) null else optString(k)
+private fun JSONObject.strings(k: String): List<String> = optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
 private fun JSONObject.intOrNull(k: String): Int? = if (isNull(k)) null else optInt(k)
 private fun JSONObject.longOrNull(k: String): Long? = if (isNull(k)) null else optLong(k)
 private fun JSONObject.doubleOrNull(k: String): Double? = if (isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
