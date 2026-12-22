@@ -31,6 +31,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/hls/{sid}/{file}", get(hls::segment))
         .route("/api/media/{id}/thumb", get(thumbs::thumb))
         .route("/api/media/{id}/backdrop", get(thumbs::backdrop))
+        .route("/api/photo/{name}", get(thumbs::photo))
         .route("/api/media/{id}/subtitles/{idx}", get(subs::serve))
         .route("/api/media/{id}/progress", put(set_progress))
         .route("/api/scan", post(scan))

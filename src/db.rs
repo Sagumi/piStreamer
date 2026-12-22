@@ -82,6 +82,11 @@ impl Db {
         if !has_people {
             conn.execute_batch("ALTER TABLE metadata ADD COLUMN people TEXT;")?;
         }
+        // Version 1: people gained photos. Fetch them all again (once, after the next scan).
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            conn.execute_batch("UPDATE metadata SET people = NULL; PRAGMA user_version = 1;")?;
+        }
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 

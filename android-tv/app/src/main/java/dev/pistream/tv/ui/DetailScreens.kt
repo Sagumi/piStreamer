@@ -1,8 +1,14 @@
 package dev.pistream.tv.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,11 +26,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +77,7 @@ private fun Poster(url: String, aspect: Float, placeholder: String, width: andro
 }
 
 /** A movie, episode or video: artwork, details and the Play buttons. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
     val api = app.api ?: return
@@ -77,50 +86,82 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
     Loaded(load(app.refresh, id) { api.detail(id) }, onRetry = { app.refresh++ }) { d ->
         val m = d.media
         val meta = d.meta
+        val people = meta?.let(::peopleTiles).orEmpty()
         Box(Modifier.fillMaxSize()) {
             if (meta?.hasBackdrop == true) Backdrop(api.backdrop(id))
-            Row(Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (m.kind == "movie") Poster(api.thumb(id), 2f / 3f, "🎬", 230.dp)
-                else Poster(api.thumb(id), 16f / 9f, PLACEHOLDER[m.kind] ?: "📺", 380.dp)
-                Spacer(Modifier.width(44.dp))
-                Column(Modifier.weight(1f)) {
-                    if (m.kind == "episode") {
-                        Text(listOfNotNull(m.showTitle, m.epCode.ifEmpty { null }).joinToString(" · "),
-                            color = Pi.muted, style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text(
-                        if (m.kind == "movie") m.displayTitle else m.title,
-                        style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val info = listOfNotNull(
-                        meta?.rating?.takeIf { it > 0 }?.let { String.format(Locale.ROOT, "★ %.1f", it) },
-                        m.displayYear?.toString(),
-                        runtime(m.duration),
-                        m.resolution,
-                        if (m.watched) "Watched" else null,
-                    )
-                    Text(info.joinToString("  ·  "), color = Pi.muted, style = MaterialTheme.typography.titleSmall)
-                    meta?.overview?.let {
-                        Spacer(Modifier.height(16.dp))
-                        Text(it, style = MaterialTheme.typography.bodyLarge, maxLines = 6, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 760.dp))
-                    }
-                    if (meta != null) People(meta)
-                    Spacer(Modifier.height(28.dp))
-                    val resumeAt = m.position?.takeIf { it > 5 && !m.watched }
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusRequester(mem.fallback)) {
-                        PrimaryButton(
-                            if (resumeAt != null) "Resume from ${clock(resumeAt)}" else "Play",
-                            Modifier.remembered(mem, "play"), icon = PiIcons.play,
-                        ) { app.play(ctx, listOf(id), start = resumeAt ?: 0.0) }
-                        if (resumeAt != null) {
-                            SecondaryButton("Start over", Modifier.remembered(mem, "restart")) { app.play(ctx, listOf(id), start = 0.0) }
+            // The details fill the screen; the cast & crew row sits below, its title peeking
+            // out, and scrolls into view when the focus moves down to it.
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val screen = maxHeight
+                val scroll = rememberScrollState()
+                // On a TV, a scrolling column keeps the focused element ~30% down the screen,
+                // which would push the title off the top. Here it only ever shows the top
+                // (focus on the buttons) or the bottom (focus on the cast row), set below.
+                val rowSpec = LocalBringIntoViewSpec.current
+                CompositionLocalProvider(LocalBringIntoViewSpec provides NoBringIntoView) {
+                    Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                        Row(
+                            Modifier.fillMaxWidth().height(if (people.isEmpty()) screen else screen - 44.dp)
+                                // Focus up here (the buttons): show the whole top, title included.
+                                .onFocusChanged { if (it.hasFocus) scope.launch { scroll.animateScrollTo(0) } }
+                                .padding(horizontal = 56.dp, vertical = 40.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (m.kind == "movie") Poster(api.thumb(id), 2f / 3f, "🎬", 230.dp)
+                            else Poster(api.thumb(id), 16f / 9f, PLACEHOLDER[m.kind] ?: "📺", 380.dp)
+                            Spacer(Modifier.width(44.dp))
+                            Column(Modifier.weight(1f)) {
+                                if (m.kind == "episode") {
+                                    Text(listOfNotNull(m.showTitle, m.epCode.ifEmpty { null }).joinToString(" · "),
+                                        color = Pi.muted, style = MaterialTheme.typography.titleMedium)
+                                }
+                                Text(
+                                    if (m.kind == "movie") m.displayTitle else m.title,
+                                    style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                val info = listOfNotNull(
+                                    meta?.rating?.takeIf { it > 0 }?.let { String.format(Locale.ROOT, "★ %.1f", it) },
+                                    m.displayYear?.toString(),
+                                    runtime(m.duration),
+                                    m.resolution,
+                                    if (m.watched) "Watched" else null,
+                                )
+                                Text(info.joinToString("  ·  "), color = Pi.muted, style = MaterialTheme.typography.titleSmall)
+                                meta?.overview?.let {
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(it, style = MaterialTheme.typography.bodyLarge, maxLines = 6, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 760.dp))
+                                }
+                                if (meta != null) People(meta)
+                                Spacer(Modifier.height(28.dp))
+                                val resumeAt = m.position?.takeIf { it > 5 && !m.watched }
+                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusRequester(mem.fallback)) {
+                                    PrimaryButton(
+                                        if (resumeAt != null) "Resume from ${clock(resumeAt)}" else "Play",
+                                        Modifier.remembered(mem, "play"), icon = PiIcons.play,
+                                    ) { app.play(ctx, listOf(id), start = resumeAt ?: 0.0) }
+                                    if (resumeAt != null) {
+                                        SecondaryButton("Start over", Modifier.remembered(mem, "restart")) { app.play(ctx, listOf(id), start = 0.0) }
+                                    }
+                                    SecondaryButton(if (m.watched) "Mark unwatched" else "Mark watched", Modifier.remembered(mem, "watched"), icon = PiIcons.check) {
+                                        scope.launch {
+                                            runCatching { api.saveProgress(id, 0.0, m.duration, watched = !m.watched) }
+                                            app.refresh++
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        SecondaryButton(if (m.watched) "Mark unwatched" else "Mark watched", Modifier.remembered(mem, "watched"), icon = PiIcons.check) {
-                            scope.launch {
-                                runCatching { api.saveProgress(id, 0.0, m.duration, watched = !m.watched) }
-                                app.refresh++
+                        if (people.isNotEmpty()) {
+                            // The row itself still scrolls sideways to follow the focus.
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
+                                TileRow(
+                                    "Cast & crew", people, Shape.Poster, mem, mem.list("people"),
+                                    Modifier.padding(bottom = 28.dp)
+                                        .onFocusChanged { if (it.hasFocus) scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
+                                    width = 130.dp,
+                                )
                             }
                         }
                     }
@@ -131,7 +172,24 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
     }
 }
 
-/** Director (a show's creators), top-billed cast with their roles, and the TMDB address. */
+/** Never scrolls by itself to show the focused element (see DetailScreen). */
+@OptIn(ExperimentalFoundationApi::class)
+private object NoBringIntoView : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
+}
+
+/** Directors (a show's creators) first, then the top-billed cast; the cards do nothing when picked. */
+private fun peopleTiles(meta: Meta): List<Tile> {
+    fun initials(n: String) = n.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
+    val crew = meta.directors.map { Triple(it.name, "Director", it.photo) } +
+        meta.creators.map { Triple(it.name, "Creator", it.photo) } +
+        meta.cast.map { Triple(it.name, it.character.orEmpty(), it.photo) }
+    return crew.mapIndexed { i, (name, role, photo) ->
+        Tile(key = "person:$i", title = name, subtitle = role, image = photo, placeholder = initials(name), onClick = {})
+    }
+}
+
+/** Director (a show's creators) at a glance, and the TMDB address. The photos are in the row below. */
 @Composable
 private fun People(meta: Meta) {
     val crew = when {
@@ -146,19 +204,8 @@ private fun People(meta: Meta) {
         Spacer(Modifier.height(14.dp))
         Text(buildAnnotatedString {
             withStyle(label) { append(crew.first + "   ") }
-            append(crew.second.joinToString(", "))
+            append(crew.second.joinToString(", ") { it.name })
         }, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = width)
-    }
-    if (meta.cast.isNotEmpty()) {
-        Spacer(Modifier.height(6.dp))
-        Text(buildAnnotatedString {
-            withStyle(label) { append("Cast   ") }
-            meta.cast.forEachIndexed { i, r ->
-                if (i > 0) append(",  ")
-                append(r.name)
-                r.character?.let { withStyle(label) { append(" ($it)") } }
-            }
-        }, style = style, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = width)
     }
     // The TV can't open web pages: show the address, to type on a phone or computer.
     meta.url?.let {

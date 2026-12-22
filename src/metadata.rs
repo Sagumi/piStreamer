@@ -4,7 +4,7 @@
 //! After a scan, each key without metadata is looked up once and the answer is cached
 //! in the `metadata` table, including "not found" (retried after 30 days).
 //! The director (or a show's creators) and top-billed cast come from a second request
-//! per title, made once (`metadata.people`).
+//! per title, made once (`metadata.people`); their photos are downloaded when first shown.
 //! Images are downloaded the first time they're shown and kept in `data_dir/meta/`.
 
 use crate::config;
@@ -81,6 +81,7 @@ struct Credits {
 #[derive(Debug, Deserialize)]
 struct Named {
     name: String,
+    profile_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,49 +89,94 @@ struct CastEntry {
     name: String,
     character: Option<String>,
     order: Option<i64>,
+    profile_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CrewEntry {
     name: String,
     job: Option<String>,
+    profile_path: Option<String>,
 }
 
 /// Who made it and who is in it; stored as JSON in `metadata.people`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct People {
     #[serde(default)]
-    pub directors: Vec<String>,
+    pub directors: Vec<Person>,
     /// A show's creators (shows have no single director).
     #[serde(default)]
-    pub creators: Vec<String>,
+    pub creators: Vec<Person>,
     #[serde(default)]
     pub cast: Vec<Role>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Person {
+    pub name: String,
+    /// Stored: TMDB's file name. Sent to clients: the server URL for it (see `get`).
+    pub photo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Role {
     pub name: String,
     pub character: Option<String>,
+    pub photo: Option<String>,
+}
+
+/// TMDB's profile_path ("/abc.jpg") as a bare file name, if it looks like one.
+fn photo_name(path: Option<String>) -> Option<String> {
+    let name = path?.trim_start_matches('/').to_string();
+    valid_photo(&name).then_some(name)
+}
+
+/// Only plain file names: they become a path under `data_dir` and part of a TMDB URL.
+pub fn valid_photo(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    !stem.is_empty()
+        && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && matches!(ext, "jpg" | "jpeg" | "png" | "webp")
+}
+
+/// The server URL clients load a photo from.
+fn photo_url(name: Option<String>) -> Option<String> {
+    name.map(|n| format!("/api/photo/{n}"))
+}
+
+impl People {
+    fn with_urls(mut self) -> Self {
+        for p in self.directors.iter_mut().chain(self.creators.iter_mut()) {
+            p.photo = photo_url(p.photo.take());
+        }
+        for r in &mut self.cast {
+            r.photo = photo_url(r.photo.take());
+        }
+        self
+    }
 }
 
 impl From<Details> for People {
     fn from(d: Details) -> Self {
         let mut cast = d.credits.cast;
         cast.sort_by_key(|c| c.order.unwrap_or(i64::MAX)); // stable: TMDB's order otherwise
-        let mut directors: Vec<String> = Vec::new();
+        let mut directors: Vec<Person> = Vec::new();
         for c in d.credits.crew {
-            if c.job.as_deref() == Some("Director") && !directors.contains(&c.name) {
-                directors.push(c.name);
+            if c.job.as_deref() == Some("Director") && !directors.iter().any(|p| p.name == c.name) {
+                directors.push(Person { name: c.name, photo: photo_name(c.profile_path) });
             }
         }
         People {
             directors,
-            creators: d.created_by.into_iter().map(|p| p.name).collect(),
+            creators: d.created_by.into_iter().map(|p| Person { name: p.name, photo: photo_name(p.profile_path) }).collect(),
             cast: cast
                 .into_iter()
                 .take(TOP_CAST)
-                .map(|c| Role { name: c.name, character: c.character.filter(|s| !s.trim().is_empty()) })
+                .map(|c| Role {
+                    name: c.name,
+                    character: c.character.filter(|s| !s.trim().is_empty()),
+                    photo: photo_name(c.profile_path),
+                })
                 .collect(),
         }
     }
@@ -415,8 +461,9 @@ pub async fn get(st: &AppState, meta_key: Option<String>) -> Result<Option<Meta>
                         has_backdrop: r.get(6)?,
                         people: r
                             .get::<_, Option<String>>(7)?
-                            .and_then(|j| serde_json::from_str(&j).ok())
-                            .unwrap_or_default(),
+                            .and_then(|j| serde_json::from_str::<People>(&j).ok())
+                            .unwrap_or_default()
+                            .with_urls(),
                     })
                 },
             )
@@ -458,6 +505,26 @@ pub async fn image(st: &AppState, meta_key: Option<String>, which: Image) -> Opt
     }
     let tmdb = st.tmdb.as_ref()?;
     let url = format!("{}/{size}{remote}", tmdb.images);
+    match download(&tmdb.client, &url, &file).await {
+        Ok(()) => Some(file),
+        Err(e) => {
+            warn!("download {url}: {e:#}");
+            None
+        }
+    }
+}
+
+/// Local path of a cast or crew photo (a file name from `People`), downloading it on first use.
+pub async fn photo(st: &AppState, name: &str) -> Option<PathBuf> {
+    if !valid_photo(name) {
+        return None;
+    }
+    let file = st.cfg.data_dir.join("meta").join("people").join(name);
+    if file.is_file() {
+        return Some(file);
+    }
+    let tmdb = st.tmdb.as_ref()?;
+    let url = format!("{}/w185/{name}", tmdb.images);
     match download(&tmdb.client, &url, &file).await {
         Ok(()) => Some(file),
         Err(e) => {
@@ -514,20 +581,25 @@ mod tests {
     fn people_from_credits() {
         let d: Details = serde_json::from_str(
             r#"{"id": 1, "credits": {
-                "cast": [{"name": "B", "character": "Second", "order": 1}, {"name": "A", "character": "First", "order": 0},
+                "cast": [{"name": "B", "character": "Second", "order": 1}, {"name": "A", "character": "First", "order": 0, "profile_path": "/a1.jpg"},
                          {"name": "C", "character": "", "order": 2}],
-                "crew": [{"name": "D1", "job": "Director"}, {"name": "W", "job": "Writer"}, {"name": "D1", "job": "Director"},
+                "crew": [{"name": "D1", "job": "Director", "profile_path": "/../etc/passwd"}, {"name": "W", "job": "Writer"}, {"name": "D1", "job": "Director"},
                          {"name": "D2", "job": "Director"}]}}"#,
         )
         .unwrap();
         let p = People::from(d);
-        assert_eq!(p.directors, ["D1", "D2"]);
+        let names = |v: &[Person]| v.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&p.directors), ["D1", "D2"]);
+        assert_eq!(p.directors[0].photo, None); // not a plain file name: dropped
         assert!(p.creators.is_empty());
+        assert_eq!(p.cast[0].photo.as_deref(), Some("a1.jpg"));
+        assert_eq!(p.clone().with_urls().cast[0].photo.as_deref(), Some("/api/photo/a1.jpg"));
         let cast: Vec<_> = p.cast.iter().map(|r| (r.name.as_str(), r.character.as_deref())).collect();
         assert_eq!(cast, [("A", Some("First")), ("B", Some("Second")), ("C", None)]);
         // A show: creators, no credits block at all.
         let p = People::from(serde_json::from_str::<Details>(r#"{"created_by": [{"name": "V"}]}"#).unwrap());
-        assert_eq!(p.creators, ["V"]);
+        assert_eq!(names(&p.creators), ["V"]);
+        assert!(valid_photo("x-Y_9.jpg") && !valid_photo("a/b.jpg") && !valid_photo(".jpg") && !valid_photo("a.txt"));
     }
 
     #[test]

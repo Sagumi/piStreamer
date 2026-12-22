@@ -189,7 +189,10 @@ val SidePadding = 48.dp
 /** A titled, horizontally scrolling row of cards. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun TileRow(title: String, tiles: List<Tile>, shape: Shape, mem: ScreenMemory, state: LazyListState, modifier: Modifier = Modifier) {
+fun TileRow(
+    title: String, tiles: List<Tile>, shape: Shape, mem: ScreenMemory, state: LazyListState, modifier: Modifier = Modifier,
+    width: Dp = shape.width,
+) {
     Column(modifier) {
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = SidePadding, top = 8.dp))
         LazyRow(
@@ -199,7 +202,7 @@ fun TileRow(title: String, tiles: List<Tile>, shape: Shape, mem: ScreenMemory, s
             // Coming back into the row (up/down) lands on the card you left, not the nearest one.
             modifier = Modifier.focusRestorer(),
         ) {
-            items(tiles, key = { it.key }) { TileCard(it, shape, mem) }
+            items(tiles, key = { it.key }) { TileCard(it, shape, mem, width = width) }
         }
     }
 }

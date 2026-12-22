@@ -96,11 +96,16 @@ footer a{text-decoration:underline}
 #modal .box.backdrop{background-image:linear-gradient(rgba(24,27,34,.55),var(--panel) 340px),var(--backdrop);padding-top:8rem}
 #modal .poster{width:200px;flex:none}
 #modal .meta{color:var(--muted);margin:.3rem 0 .9rem}
-#modal .people{margin:-.2rem 0 1rem;line-height:1.5}
-#modal .people .k{color:var(--muted);margin-right:.35rem}
-#modal .cast{display:grid;grid-template-columns:repeat(auto-fill,minmax(11.5rem,1fr));gap:.15rem 1rem;margin-top:.35rem;font-size:.92em}
-#modal .cast div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#modal .cast .as{color:var(--muted)}
+/* cast & crew: a scrolling row of photo cards, like TMDB's "Top Billed Cast" */
+#modal .people{margin-top:1.2rem}
+#modal .people h3{font-size:1rem;margin:0 0 .5rem}
+#modal .castrow{display:flex;gap:.7rem;overflow-x:auto;padding:.1rem .1rem .7rem;scroll-snap-type:x proximity;overscroll-behavior-x:contain}
+#modal .pc{flex:none;width:108px;scroll-snap-align:start;background:#0004;border-radius:10px;overflow:hidden;box-shadow:0 2px 8px #0005}
+#modal .pc .ph{aspect-ratio:2/3;background:#2a2f3a;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:1.5rem;font-weight:600}
+#modal .pc img{width:100%;height:100%;object-fit:cover;display:block}
+#modal .pc .nm,#modal .pc .ch{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;padding:0 .5rem;line-height:1.25}
+#modal .pc .nm{font-weight:600;font-size:.84em;margin-top:.45rem}
+#modal .pc .ch{color:var(--muted);font-size:.76em;margin:.15rem 0 .55rem}
 #modal .meta a{color:inherit}
 #modal .tech{font-size:.82em;color:var(--muted);margin-top:1rem;line-height:1.7}
 #modal .actions{display:flex;gap:.5rem;flex-wrap:wrap}
@@ -529,24 +534,27 @@ async function openDetail(id) {
   const rating = t?.rating ? `<span class="rating">★ ${t.rating.toFixed(1)}</span> · ` : "";
   // For an episode, the overview is the show's; label it so.
   const overview = t?.overview ? `<p class="overview">${m.kind === "episode" ? `<span class="muted">${esc(t.title || m.show)}:</span> ` : ""}${esc(t.overview)}</p>` : "";
-  // Director (a show's creators) and top-billed cast. For an episode they are the show's.
-  const crew = t?.directors?.length ? ["Director", t.directors] : t?.creators?.length ? ["Created by", t.creators] : null;
-  const people = t && (crew || t.cast?.length) ? `<div class="people">
-      ${crew ? `<div><span class="k">${crew[0]}</span>${esc(crew[1].join(", "))}</div>` : ""}
-      ${t.cast?.length ? `<div><span class="k">Cast</span></div><div class="cast">${t.cast.map(c =>
-        `<div title="${esc(c.name)}${c.character ? ` as ${esc(c.character)}` : ""}">${esc(c.name)}${c.character ? ` <span class="as">${esc(c.character)}</span>` : ""}</div>`).join("")}</div>` : ""}
-    </div>` : "";
+  // Director (a show's creators), then the top-billed cast. For an episode they are the show's.
+  const crew = [...(t?.directors || []).map(p => ({...p, character: "Director"})),
+                ...(t?.creators || []).map(p => ({...p, character: "Creator"})), ...(t?.cast || [])];
+  const initials = n => n.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join("").toUpperCase();
+  const people = crew.length ? `<div class="people"><h3>Cast &amp; crew</h3><div class="castrow">${crew.map(p => `
+      <div class="pc" title="${esc(p.name)}${p.character ? ` — ${esc(p.character)}` : ""}">
+        <div class="ph" data-i="${esc(initials(p.name))}">${p.photo ? `<img src="${p.photo}" alt="" loading="lazy" onerror="this.parentNode.textContent = this.parentNode.dataset.i">` : esc(initials(p.name))}</div>
+        <div class="nm">${esc(p.name)}</div><div class="ch">${esc(p.character || "")}</div>
+      </div>`).join("")}</div></div>` : "";
   const tmdbLink = t ? ` · <a href="${t.url}" target="_blank" rel="noopener" title="Open this ${t.media_type === "tv" ? "show" : "movie"} on themoviedb.org">TMDB ↗</a>` : "";
   const heading = m.kind === "episode" ? `<div class="muted">${esc(showOf(m))} · ${epCode(m)}</div><h1>${esc(m.title)}</h1>` : `<h1>${esc(titleOf(m))}</h1>`;
   const resume = m.position > 0 && !m.watched;
   $(".box", modal).innerHTML = `<button class="x">✕</button>
     <div class="poster ${m.kind === "movie" ? "" : "wide"}">${thumbEl(`/api/media/${m.id}/thumb`, ICON[m.kind])}</div>
-    <div style="flex:1;min-width:0">${heading}<div class="meta">${rating}${esc(meta)}${tmdbLink}</div>${overview}${people}
+    <div style="flex:1;min-width:0">${heading}<div class="meta">${rating}${esc(meta)}${tmdbLink}</div>${overview}
       <div class="actions">
         <button class="primary withicon" data-a="play">${withPlay(resume ? `Resume from ${fmt(m.position)}` : "Play")}</button>
         ${resume ? `<button data-a="restart">Start over</button>` : ""}
         <button data-a="watched">${m.watched ? "Mark unwatched" : "Mark watched"}</button>
       </div>
+      ${people}
       <div class="tech">
         <div>File: ${esc(m.filename)} (${(m.size / 1e9).toFixed(2)} GB)</div>
         <div>Video: ${esc(m.video_codec || "?")}${m.width ? ` ${m.width}×${m.height}` : ""} · Audio: ${esc(m.audio_codec || "?")}</div>

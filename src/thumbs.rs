@@ -120,6 +120,20 @@ pub async fn backdrop(
     serve_image(file, req).await
 }
 
+/// GET /api/photo/{name}: a cast or crew member's photo (see `metadata::People`).
+pub async fn photo(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let file = metadata::photo(&st, &name).await.ok_or(ApiError::NotFound)?;
+    let Ok(mut res) = ServeFile::new(file).oneshot(req).await;
+    // TMDB gives every new picture a new file name: this one never changes.
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=2592000, immutable"));
+    Ok(res.map(Body::new))
+}
+
 async fn serve_image(file: PathBuf, req: Request) -> Result<Response, ApiError> {
     let Ok(mut res) = ServeFile::new(file).oneshot(req).await;
     // Short cache: the best available image can change (e.g. TMDB match arrives later).

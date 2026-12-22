@@ -85,13 +85,15 @@ data class Meta(
     val title: String?, val overview: String?, val year: Int?, val rating: Double?, val hasBackdrop: Boolean,
     /** The TMDB page. */
     val url: String?,
-    val directors: List<String> = emptyList(),
+    val directors: List<Person> = emptyList(),
     /** A show's creators (shows have no single director). */
-    val creators: List<String> = emptyList(),
+    val creators: List<Person> = emptyList(),
     /** Top-billed cast, in billing order. */
     val cast: List<Role> = emptyList(),
 )
-data class Role(val name: String, val character: String?)
+/** `photo`: a full URL on the server, or null. */
+data class Person(val name: String, val photo: String?)
+data class Role(val name: String, val character: String?, val photo: String?)
 data class Detail(val media: Media, val subtitles: List<Subtitle>, val audio: List<AudioTrack>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean)
 data class Status(val version: String, val items: Int, val scanning: Boolean, val ffmpeg: Boolean, val tmdb: Boolean)
 data class HlsSession(val session: String, val playlist: String, val start: Double)
@@ -117,6 +119,10 @@ class Api(base: String, user: String?, password: String?) {
         })
 
     fun backdrop(id: Long) = url("/api/media/$id/backdrop")
+
+    private fun people(o: JSONObject, k: String) =
+        o.optJSONArray(k)?.objects()?.map { Person(it.optString("name"), it.stringOrNull("photo")?.let(::url)) }.orEmpty()
+
     fun direct(id: Long) = url("/api/media/$id/direct")
     fun subtitle(id: Long, index: Int, offset: Double) =
         url("/api/media/$id/subtitles/$index" + if (offset > 0) "?offset=${"%.3f".format(Locale.ROOT, offset)}" else "")
@@ -152,8 +158,10 @@ class Api(base: String, user: String?, password: String?) {
             meta = optJSONObject("meta")?.let {
                 Meta(it.stringOrNull("title"), it.stringOrNull("overview"), it.intOrNull("year"),
                     it.doubleOrNull("rating"), it.optBoolean("has_backdrop"), it.stringOrNull("url"),
-                    directors = it.strings("directors"), creators = it.strings("creators"),
-                    cast = it.optJSONArray("cast")?.objects()?.map { c -> Role(c.optString("name"), c.stringOrNull("character")?.ifBlank { null }) }.orEmpty())
+                    directors = people(it, "directors"), creators = people(it, "creators"),
+                    cast = it.optJSONArray("cast")?.objects()?.map { c ->
+                        Role(c.optString("name"), c.stringOrNull("character")?.ifBlank { null }, c.stringOrNull("photo")?.let(::url))
+                    }.orEmpty())
             },
             ffmpeg = optBoolean("ffmpeg", true),
         )
@@ -269,7 +277,6 @@ class Api(base: String, user: String?, password: String?) {
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun JSONObject.stringOrNull(k: String): String? = if (isNull(k)) null else optString(k)
-private fun JSONObject.strings(k: String): List<String> = optJSONArray(k)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
 private fun JSONObject.intOrNull(k: String): Int? = if (isNull(k)) null else optInt(k)
 private fun JSONObject.longOrNull(k: String): Long? = if (isNull(k)) null else optLong(k)
 private fun JSONObject.doubleOrNull(k: String): Double? = if (isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
