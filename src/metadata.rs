@@ -61,9 +61,11 @@ impl Item {
     }
 }
 
-/// The parts of /movie/{id} and /tv/{id}?append_to_response=credits used for `People`.
+/// The parts of /movie/{id} and /tv/{id}?append_to_response=credits used for `People` and genres.
 #[derive(Debug, Deserialize)]
 struct Details {
+    #[serde(default)]
+    genres: Vec<Genre>,
     #[serde(default)]
     created_by: Vec<Named>,
     #[serde(default)]
@@ -76,6 +78,11 @@ struct Credits {
     cast: Vec<CastEntry>,
     #[serde(default)]
     crew: Vec<CrewEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Genre {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,6 +168,20 @@ impl People {
             r.photo = photo_url(r.photo.take());
         }
         self
+    }
+}
+
+impl Details {
+    /// TMDB's genre names, in TMDB's order, in the configured language.
+    fn genre_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for g in &self.genres {
+            let n = g.name.trim();
+            if !n.is_empty() && !names.iter().any(|x| x == n) {
+                names.push(n.to_string());
+            }
+        }
+        names
     }
 }
 
@@ -268,9 +289,11 @@ impl Tmdb {
         }
     }
 
-    async fn people(&self, media_type: &str, id: i64) -> Result<People> {
+    /// Director/creators, cast and genres: one request.
+    async fn details(&self, media_type: &str, id: i64) -> Result<(People, Vec<String>)> {
         let d: Details = self.get(&format!("/{media_type}/{id}"), &[("append_to_response", "credits".to_string())]).await?;
-        Ok(d.into())
+        let genres = d.genre_names();
+        Ok((d.into(), genres))
     }
 
     async fn lookup(&self, q: &Query<'_>) -> Result<Option<(String, Item)>> {
@@ -411,7 +434,7 @@ async fn lookup_all(st: &AppState, tmdb: &Tmdb, keys: Vec<String>) -> Result<boo
     Ok(true)
 }
 
-/// Fetches director/creators and cast for every matched title that has none yet
+/// Fetches director/creators, cast and genres for every matched title that has none yet
 /// (new matches, and everything matched before this was added).
 async fn fetch_people(st: &AppState, tmdb: &Tmdb) -> Result<()> {
     let todo: Vec<(String, String, i64)> = st
@@ -425,21 +448,22 @@ async fn fetch_people(st: &AppState, tmdb: &Tmdb) -> Result<()> {
     if todo.is_empty() {
         return Ok(());
     }
-    info!("fetching TMDB cast and crew for {} titles", todo.len());
+    info!("fetching TMDB cast, crew and genres for {} titles", todo.len());
     for (key, media_type, id) in todo {
-        let people = match tmdb.people(&media_type, id).await {
-            Ok(p) => p,
+        let (people, genres) = match tmdb.details(&media_type, id).await {
+            Ok(d) => d,
             // Gone from TMDB: store nothing, so it isn't asked again.
-            Err(e) if e.is::<NotFound>() => People::default(),
+            Err(e) if e.is::<NotFound>() => (People::default(), vec![]),
             Err(e) => {
                 warn!("TMDB cast and crew for {key:?} failed, will retry after the next scan: {e:#}");
                 break;
             }
         };
         let json = serde_json::to_string(&people)?;
+        let genres = serde_json::to_string(&genres)?;
         st.db
             .call(move |c| {
-                c.execute("UPDATE metadata SET people = ?1 WHERE key = ?2", params![json, key])?;
+                c.execute("UPDATE metadata SET people = ?1, genres = ?2 WHERE key = ?3", params![json, genres, key])?;
                 Ok(())
             })
             .await?;
@@ -589,13 +613,15 @@ mod tests {
     #[test]
     fn people_from_credits() {
         let d: Details = serde_json::from_str(
-            r#"{"id": 1, "credits": {
+            r#"{"id": 1, "genres": [{"id": 28, "name": "Action"}, {"id": 878, "name": " Science Fiction "}, {"id": 28, "name": "Action"}],
+                "credits": {
                 "cast": [{"name": "B", "character": "Second", "order": 1}, {"id": 7, "name": "A", "character": "First", "order": 0, "profile_path": "/a1.jpg"},
                          {"name": "C", "character": "", "order": 2}],
                 "crew": [{"name": "D1", "job": "Director", "profile_path": "/../etc/passwd"}, {"name": "W", "job": "Writer"}, {"name": "D1", "job": "Director"},
                          {"name": "D2", "job": "Director"}]}}"#,
         )
         .unwrap();
+        assert_eq!(d.genre_names(), ["Action", "Science Fiction"]);
         let p = People::from(d);
         let names = |v: &[Person]| v.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(&p.directors), ["D1", "D2"]);

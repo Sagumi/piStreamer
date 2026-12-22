@@ -88,7 +88,10 @@ footer a{text-decoration:underline}
 .tabs{display:flex;gap:.4rem;margin:.4rem 0 1rem;flex-wrap:wrap}
 .tabs button.on{background:var(--accent);color:#111;border-color:var(--accent)}
 .tabs.sort{margin-top:-.3rem;align-items:center}
-.tabs.sort .label{color:var(--muted);font-size:.88em;margin-right:.2rem}
+.tabs.sort .label{color:var(--muted);font-size:.88em;margin-right:.2rem;min-width:3.2em}
+.tabs.sort + .tabs.sort{margin-top:-.6rem}
+/* Phones: the genres (often 15+) scroll sideways instead of wrapping into many lines. */
+@media(max-width:700px){.tabs.genres{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-1.2rem;padding-right:1.2rem}.tabs.genres button,.tabs.genres .label{flex:none}}
 .tabs.sort button{font-size:.88em;padding:.3em .8em}
 /* detail modal */
 html.locked{overflow:hidden}
@@ -404,8 +407,12 @@ const groupKeys = (title, items, newestYear) => {
 async function renderLibrary(name, tab) {
   const lib = libraries.find(l => l.name === name);
   if (!lib) return view.innerHTML = `<div class="empty">Unknown library.</div>`;
-  const items = await libItems(name);
+  const all = await libItems(name);
   const order = sortOf(name);
+  // Genre filter, kept per library like the sort. The choices are the genres in this library (from TMDB).
+  const genres = [...new Set(all.flatMap(m => m.genres || []))].sort(byName);
+  const genre = genres.includes(localStorage[`genre:${name}`]) ? localStorage[`genre:${name}`] : "";
+  const items = genre ? all.filter(m => m.genres?.includes(genre)) : all;
   const movies = sortList(items.filter(m => m.kind === "movie"), order, mediaKeys);
   const shows = groupBy(items.filter(m => m.kind === "episode" || (m.kind === "video" && m.show)), m => m.show);
   const videos = sortList(items.filter(m => m.kind === "video" && !m.show), order, mediaKeys);
@@ -423,6 +430,8 @@ async function renderLibrary(name, tab) {
   if (sections.length > 1) html += `<div class="tabs">${sections.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += `<div class="tabs sort"><span class="label">Sort</span>${Object.keys(SORTS).map(by =>
     `<button data-sort="${by}" class="${by === order.by ? "on" : ""}">${sortLabel(order, by)}</button>`).join("")}</div>`;
+  if (genres.length) html += `<div class="tabs sort genres"><span class="label">Genre</span>${["", ...genres].map(g =>
+    `<button data-genre="${esc(g)}" class="${g === genre ? "on" : ""}">${g ? esc(g) : "All"}</button>`).join("")}</div>`;
   const L = enc(name);
   if (tab === "movies") html += `<div class="grid">${movies.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
   if (tab === "videos") html += `<div class="grid wide">${videos.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
@@ -449,6 +458,10 @@ async function renderLibrary(name, tab) {
   view.querySelectorAll("[data-sort]").forEach(b => b.onclick = () => {
     const by = b.dataset.sort;
     localStorage[`sort:${name}`] = `${by}:${(by === order.by ? !order.desc : SORTS[by]) ? "desc" : "asc"}`;
+    renderLibrary(name, tab);
+  });
+  view.querySelectorAll("[data-genre]").forEach(b => b.onclick = () => {
+    localStorage[`genre:${name}`] = b.dataset.genre;
     renderLibrary(name, tab);
   });
   bindCards(view);

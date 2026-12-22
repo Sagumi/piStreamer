@@ -177,6 +177,7 @@ mod tests {
             meta_key: None,
             tmdb_title: None,
             tmdb_year: None,
+            genres: vec![],
         }
     }
 

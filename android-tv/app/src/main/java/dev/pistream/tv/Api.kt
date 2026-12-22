@@ -35,6 +35,8 @@ data class Media(
     val tmdbYear: Int?,
     /** When the server first saw the file (Unix seconds). */
     val addedAt: Long? = null,
+    /** TMDB genres (an episode has its show's). */
+    val genres: List<String> = emptyList(),
 ) {
     /** Movies use the matched TMDB title (the file name may be "movie.mp4"). */
     val displayTitle: String get() = if (kind == "movie" && tmdbTitle != null) tmdbTitle else title
@@ -271,6 +273,7 @@ class Api(base: String, user: String?, password: String?) {
             tmdbTitle = o.stringOrNull("tmdb_title"),
             tmdbYear = o.intOrNull("tmdb_year"),
             addedAt = o.optLong("added_at", 0L).takeIf { it > 0 },
+            genres = o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
         )
     }
 }

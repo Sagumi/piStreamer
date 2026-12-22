@@ -222,10 +222,15 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
     val ctx = LocalContext.current
     val prefix = "lib:${lib.name}"
     var order by remember { mutableStateOf(SortOrder.decode(app.prefs.sort(lib.name))) }
+    var genre by remember { mutableStateOf(app.prefs.genre(lib.name)) }
     // A new order starts the cards from the top (but coming back from a movie keeps your place).
     var resorted by remember { mutableStateOf(false) }
-    Loaded(load(app.refresh, lib.name) { app.library(lib.name) }, onRetry = { app.refresh++ }) { items ->
+    Loaded(load(app.refresh, lib.name) { app.library(lib.name) }, onRetry = { app.refresh++ }) { all ->
         val api = requireNotNull(app.api)
+        // The genres in this library (from TMDB); a saved genre no longer in it means all.
+        val genres = remember(all) { all.flatMap { it.genres }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER) }
+        val shown = genre.takeIf { it in genres }.orEmpty()
+        val items = if (shown.isEmpty()) all else all.filter { shown in it.genres }
         fun Media.keys() = SortKeys(displayTitle, addedAt, displayYear, duration, watched)
         fun Tile.sortedSubtitle(k: SortKeys) = order.subtitle(k)?.let { copy(subtitle = it) } ?: this
 
@@ -289,7 +294,7 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
             }))
         }
 
-        LaunchedEffect(order) {
+        LaunchedEffect(order, shown) {
             if (!resorted) return@LaunchedEffect
             mem.grid("$prefix:grid").scrollToItem(0)
             mem.list("$prefix:rows").scrollToItem(0)
@@ -301,6 +306,11 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
                 order = it
                 resorted = true
                 app.prefs.setSort(lib.name, it.encode())
+            }
+            if (genres.isNotEmpty()) GenreBar(genres, shown, mem, prefix) {
+                genre = it
+                resorted = true
+                app.prefs.setGenre(lib.name, it)
             }
             Box(Modifier.weight(1f)) {
                 Sections(sections, mem, prefix, if (lib.online) "Nothing in ${lib.name} yet." else "${lib.name}'s folder is offline on the server.")

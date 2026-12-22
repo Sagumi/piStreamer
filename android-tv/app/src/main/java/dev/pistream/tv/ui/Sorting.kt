@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,23 +104,51 @@ fun SortBar(order: SortOrder, mem: ScreenMemory, prefix: String, onChange: (Sort
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Sort", color = Pi.muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 4.dp))
+        BarLabel("Sort")
         SortBy.entries.forEach { b ->
-            val selected = b == order.by
-            Button(
-                onClick = { onChange(order.press(b)) },
-                modifier = Modifier.remembered(mem, "$prefix:sort:${b.name}"),
-                colors = ButtonDefaults.colors(
-                    containerColor = if (selected) Pi.accent else Pi.panel2,
-                    contentColor = if (selected) Pi.onAccent else Pi.text,
-                    focusedContainerColor = Pi.text,
-                    focusedContentColor = Pi.onAccent,
-                ),
-                scale = ButtonDefaults.scale(focusedScale = 1.05f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                Text(order.label(b), style = MaterialTheme.typography.labelLarge)
+            Choice(order.label(b), b == order.by, Modifier.remembered(mem, "$prefix:sort:${b.name}")) { onChange(order.press(b)) }
+        }
+    }
+}
+
+/** A scrolling row of genres under the sort bar: "All", then each genre in the library. */
+@Composable
+fun GenreBar(genres: List<String>, selected: String, mem: ScreenMemory, prefix: String, onChange: (String) -> Unit) {
+    Row(Modifier.padding(start = SidePadding, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarLabel("Genre")
+        LazyRow(
+            state = mem.list("$prefix:genres"),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            // Room for the focused button to grow, and to scroll the last one clear of the edge.
+            contentPadding = PaddingValues(start = 10.dp, end = SidePadding, top = 4.dp, bottom = 4.dp),
+        ) {
+            items(listOf("") + genres, key = { it }) { g ->
+                Choice(g.ifEmpty { "All" }, g == selected, Modifier.remembered(mem, "$prefix:genre:$g")) { onChange(g) }
             }
         }
+    }
+}
+
+@Composable
+private fun BarLabel(text: String) {
+    // Same width for both bars, so their buttons line up.
+    Text(text, color = Pi.muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(48.dp))
+}
+
+@Composable
+private fun Choice(text: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        colors = ButtonDefaults.colors(
+            containerColor = if (selected) Pi.accent else Pi.panel2,
+            contentColor = if (selected) Pi.onAccent else Pi.text,
+            focusedContainerColor = Pi.text,
+            focusedContentColor = Pi.onAccent,
+        ),
+        scale = ButtonDefaults.scale(focusedScale = 1.05f),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelLarge)
     }
 }

@@ -82,11 +82,18 @@ impl Db {
         if !has_people {
             conn.execute_batch("ALTER TABLE metadata ADD COLUMN people TEXT;")?;
         }
-        // Version 1: people gained photos; version 2: TMDB person ids.
+        // And genres, as a JSON array of names, fetched along with the people.
+        let has_genres = conn
+            .prepare("SELECT 1 FROM pragma_table_info('metadata') WHERE name = 'genres'")?
+            .exists([])?;
+        if !has_genres {
+            conn.execute_batch("ALTER TABLE metadata ADD COLUMN genres TEXT;")?;
+        }
+        // Version 1: people gained photos; 2: TMDB person ids; 3: genres.
         // Fetch them all again (once, after the next scan).
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version < 2 {
-            conn.execute_batch("UPDATE metadata SET people = NULL; PRAGMA user_version = 2;")?;
+        if version < 3 {
+            conn.execute_batch("UPDATE metadata SET people = NULL; PRAGMA user_version = 3;")?;
         }
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
@@ -147,11 +154,13 @@ pub struct Media {
     /// Matched TMDB title/year (for an episode: the show's).
     pub tmdb_title: Option<String>,
     pub tmdb_year: Option<i64>,
+    /// TMDB genres (for an episode: the show's); empty when unknown.
+    pub genres: Vec<String>,
 }
 
 pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, m.title, m.show, m.season, \
     m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
-    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year";
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres";
 pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id \
     LEFT JOIN metadata d ON d.key = m.meta_key AND d.tmdb_id IS NOT NULL";
 
@@ -190,6 +199,10 @@ impl Media {
             meta_key: r.get(23)?,
             tmdb_title: r.get(24)?,
             tmdb_year: r.get(25)?,
+            genres: r
+                .get::<_, Option<String>>(26)?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default(),
         })
     }
 
