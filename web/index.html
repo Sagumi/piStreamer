@@ -91,8 +91,9 @@ footer a{text-decoration:underline}
 .tabs.sort .label{color:var(--muted);font-size:.88em;margin-right:.2rem}
 .tabs.sort button{font-size:.88em;padding:.3em .8em}
 /* detail modal */
+html.locked{overflow:hidden}
 #modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:20;padding:1rem}
-#modal .box{background:var(--panel) top/100% auto no-repeat;border-radius:14px;max-width:860px;width:100%;display:flex;gap:1.4rem;padding:1.4rem;max-height:90vh;overflow:auto;position:relative}
+#modal .box{background:var(--panel) top/100% auto no-repeat;border-radius:14px;max-width:860px;width:100%;display:flex;gap:1.4rem;padding:1.4rem;max-height:90vh;overflow:auto;overscroll-behavior:contain;position:relative}
 #modal .box.backdrop{background-image:linear-gradient(rgba(24,27,34,.55),var(--panel) 340px),var(--backdrop);padding-top:8rem}
 #modal .poster{width:200px;flex:none}
 #modal .meta{color:var(--muted);margin:.3rem 0 .9rem}
@@ -515,7 +516,13 @@ async function route() {
 /* ---------- detail modal ---------- */
 const modal = $("#modal");
 modal.onclick = e => { if (e.target === modal) closeModal(); };
-function closeModal() { modal.style.display = "none"; }
+function closeModal() { modal.style.display = "none"; lockScroll(false); }
+// Stop the page behind the popup from scrolling. The scrollbar goes away with it, so pad its width to keep the page still.
+function lockScroll(on) {
+  const root = document.documentElement;
+  root.style.paddingRight = on ? `${innerWidth - root.clientWidth}px` : "";
+  root.classList.toggle("locked", on);
+}
 
 // Widescreen films are e.g. 1920×800: classify by width too, not just height.
 function resolution(m) {
@@ -568,7 +575,7 @@ async function openDetail(id) {
   const box = $(".box", modal);
   box.classList.toggle("backdrop", !!t?.has_backdrop);
   box.style.setProperty("--backdrop", t?.has_backdrop ? `url("/api/media/${m.id}/backdrop")` : "none");
-  modal.style.display = "flex";
+  modal.style.display = "flex"; lockScroll(true);
   $(".x", modal).onclick = closeModal;
   $("[data-a=play]", modal).onclick = () => { closeModal(); playVideo(id, d); };
   const r = $("[data-a=restart]", modal);
