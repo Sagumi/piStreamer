@@ -87,7 +87,8 @@ private const val FORWARD = 30.0
 /**
  * The remote, with the controls hidden: ← / → skip back 10 s / forward 30 s (and show the
  * seek bar, where ← / → keep skipping), OK pauses/plays, ↑ / ↓ show the controls.
- * Back hides the controls, then leaves. Media keys work all the time.
+ * Back hides the controls, then leaves. Media keys work all the time: fast forward / rewind
+ * scan at ×2, ×4 … ×64 (each press faster), and Play/OK plays from there.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -135,6 +136,7 @@ fun PlayerScreen(c: PlayerController, api: Api, onExit: () -> Unit) {
     BackHandler {
         when {
             panel -> { panel = false; show(settingsBtn) }
+            c.scanSpeed != 0 -> { c.cancelScan(); show(playBtn) }
             c.upNext != null -> c.cancelUpNext()
             controls && c.fatal == null -> controls = false
             else -> onExit()
@@ -155,12 +157,21 @@ fun PlayerScreen(c: PlayerController, api: Api, onExit: () -> Unit) {
                 lastInput = SystemClock.uptimeMillis()
                 when (k) {
                     Key.MediaPlayPause -> { c.toggle(); return@onPreviewKeyEvent true }
-                    Key.MediaPlay -> { if (!c.playing) c.toggle(); return@onPreviewKeyEvent true }
-                    Key.MediaPause -> { if (c.playing) c.toggle(); return@onPreviewKeyEvent true }
-                    Key.MediaFastForward -> { c.skip(FORWARD); show(seekBar); return@onPreviewKeyEvent true }
-                    Key.MediaRewind -> { c.skip(-BACK); show(seekBar); return@onPreviewKeyEvent true }
+                    Key.MediaPlay -> { if (!c.playing || c.scanSpeed != 0) c.toggle(); return@onPreviewKeyEvent true }
+                    Key.MediaPause -> { if (c.playing || c.scanSpeed != 0) c.toggle(); return@onPreviewKeyEvent true }
+                    Key.MediaFastForward -> { c.scan(forward = true); show(seekBar); return@onPreviewKeyEvent true }
+                    Key.MediaRewind -> { c.scan(forward = false); show(seekBar); return@onPreviewKeyEvent true }
                     Key.MediaNext -> { if (c.hasNext) c.next(); return@onPreviewKeyEvent true }
                     Key.MediaPrevious -> { c.prev(); return@onPreviewKeyEvent true }
+                }
+                // Scanning: OK plays from here, Back returns to where the scan started, wherever
+                // the focus is (left to the focus system, the first Back would only clear it).
+                if (c.scanSpeed != 0 && !panel) {
+                    when (k) {
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> c.endScan()
+                        Key.Back -> c.cancelScan()
+                        else -> null
+                    }?.let { show(playBtn); swallowUp = k; return@onPreviewKeyEvent true }
                 }
                 if (controls || panel || c.fatal != null || c.upNext != null) return@onPreviewKeyEvent false
                 val handled = when (k) {
@@ -196,7 +207,7 @@ fun PlayerScreen(c: PlayerController, api: Api, onExit: () -> Unit) {
         val m = c.media
         if (m?.isAudio == true) AudioArt(m, api)
 
-        if (c.buffering && c.fatal == null && c.upNext == null) {
+        if (c.buffering && c.scanSpeed == 0 && c.fatal == null && c.upNext == null) {
             Box(Modifier.align(Alignment.Center)) { Spinner(56.dp, Color.White) }
         }
 
@@ -267,8 +278,17 @@ private fun Controls(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
                 .padding(start = 48.dp, end = 48.dp, top = 64.dp, bottom = 28.dp),
         ) {
+            if (c.scanSpeed != 0) {
+                val back = c.scanSpeed < 0
+                Text(
+                    "${if (back) "◀◀" else "▶▶"}  ×${kotlin.math.abs(c.scanSpeed)}",
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp)
+                        .background(Pi.panel.copy(alpha = 0.92f), RoundedCornerShape(8.dp)).padding(horizontal = 16.dp, vertical = 6.dp),
+                    color = Pi.accent, style = MaterialTheme.typography.titleMedium,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(clock(pos), modifier = Modifier.width(84.dp), color = if (c.pendingSeek != null) Pi.accent else Pi.text)
+                Text(clock(pos), modifier = Modifier.width(84.dp), color = if (c.pendingSeek != null || c.scanSpeed != 0) Pi.accent else Pi.text)
                 SeekBar(pos, dur, seekBar, onSkip = { c.skip(it) }, modifier = Modifier.weight(1f))
                 Text(if (dur > 0) clock(dur) else "--:--", modifier = Modifier.width(84.dp).padding(start = 16.dp))
             }

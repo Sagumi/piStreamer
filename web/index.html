@@ -188,8 +188,8 @@ body.audio main{padding-bottom:6rem}
     </div>
     <div class="ctl btnrow">
       <button data-r="play" data-icon="play" title="Play (Space)" aria-label="Play"></button>
-      <button data-r="back" title="Back 10s (←)" aria-label="Back 10 seconds" class="skip"></button>
-      <button data-r="fwd" title="Forward 30s (→)" aria-label="Forward 30 seconds" class="skip"></button>
+      <button data-r="back" title="Back 10s (←) · rewind: Shift+←" aria-label="Back 10 seconds" class="skip"></button>
+      <button data-r="fwd" title="Forward 30s (→) · fast forward: Shift+→" aria-label="Forward 30 seconds" class="skip"></button>
       <button data-r="next" data-icon="next" title="Next episode" aria-label="Next episode"></button>
       <input class="vol" data-r="vol" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
       <span class="grow"></span>
@@ -624,7 +624,8 @@ class Transport {
     this.saveTimer = setInterval(() => { if (this.media && !el.paused) this.save(); }, 10000);
   }
   duration() { return this.media?.duration || (this.mode === "direct" && isFinite(this.el.duration) ? this.el.duration : 0); }
-  position() { return this.offset + (this.el.currentTime || 0); }
+  // While fast forwarding / rewinding, the position being scanned to (see scanStep).
+  position() { return this.scanAt ?? this.offset + (this.el.currentTime || 0); }
   async load(media, mode, start = 0) {
     const token = this.loadToken = (this.loadToken || 0) + 1;
     this.media = media; this.mode = mode;
@@ -677,7 +678,7 @@ class Transport {
     this.r("seek").value = d ? p / d * 1000 : 0;
   }
   save(extra = {}) {
-    if (!this.media) return;
+    if (!this.media || this.scanAt != null) return;
     const body = {position: this.position(), duration: this.duration() || null, ...extra};
     fetch(`/api/media/${this.media.id}/progress`, {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), keepalive: true});
   }
@@ -784,6 +785,7 @@ document.querySelectorAll(".seekfx").forEach(fx => $(".ic", fx).innerHTML = skip
 let skipSide = 0, skipTotal = 0, skipTimer, fxTimer;
 function skip(side) {
   if (!vt.media) return;
+  if (scan) return vt.seek(scan.at + side * SKIP[side]); // scanning: jump from there and play
   if (skipSide && side !== skipSide) flushSkip(); // changed direction: apply what's pending
   skipSide = side;
   skipTotal += SKIP[side];
@@ -802,7 +804,56 @@ function flushSkip() {
   skipSide = 0; skipTotal = 0;
 }
 // Drop a pending jump (player closed, or another video started).
-function cancelSkip() { clearTimeout(skipTimer); skipSide = 0; skipTotal = 0; }
+function cancelSkip() { clearTimeout(skipTimer); skipSide = 0; skipTotal = 0; stopScan(); }
+
+/* ---------- fast forward / rewind ---------- */
+// Shift+→ / Shift+← (or a keyboard's media keys), like the TV remote: the first press
+// scans at ×2, each further press goes faster, the other way turns back at ×2.
+// Space/Enter plays from there, Esc returns to where the scan started. The video is
+// paused meanwhile: in direct play the picture follows (a frame twice a second);
+// remux/transcode only move the clock, so ffmpeg restarts once, where the scan stops.
+const SCAN_SPEEDS = [2, 4, 8, 16, 32, 64];
+let scan = null; // {speed, at, from, last, frame, timer}
+function scanStep(dir) {
+  if (!vt.media || !vt.duration()) return;
+  flushSkip();
+  if (!scan) {
+    const p = vt.position();
+    scan = {speed: 0, at: p, from: p, last: performance.now(), frame: 0, timer: setInterval(scanTick, 100)};
+    vt.scanAt = p;
+    video.pause();
+  }
+  const i = SCAN_SPEEDS.indexOf(Math.abs(scan.speed));
+  scan.speed = dir * (Math.sign(scan.speed) === dir ? SCAN_SPEEDS[Math.min(i + 1, SCAN_SPEEDS.length - 1)] : SCAN_SPEEDS[0]);
+  msg(`${dir < 0 ? "◀◀" : "▶▶"} ×${Math.abs(scan.speed)}`, 0);
+  wake();
+}
+function scanTick() {
+  const now = performance.now(), end = Math.max(0, vt.duration() - 2);
+  scan.at = Math.max(0, Math.min(end, scan.at + scan.speed * (now - scan.last) / 1000));
+  scan.last = now;
+  vt.scanAt = scan.at;
+  if (scan.at <= 0 || scan.at >= end) return endScan(); // reached the start or the end
+  if (vt.mode === "direct" && now - scan.frame >= 500 && !video.seeking) {
+    scan.frame = now;
+    if (video.fastSeek) video.fastSeek(scan.at); else video.currentTime = scan.at;
+  }
+  vt.tick();
+}
+// Leave scan mode; returns the scan, or null if there was none.
+function stopScan() {
+  const s = scan;
+  if (!s) return null;
+  clearInterval(s.timer);
+  scan = null; vt.scanAt = null;
+  msg("");
+  return s;
+}
+// Play from where the scan got to (or, back = true, from where it started).
+function endScan(back) { if (scan) vt.seek(back ? scan.from : scan.at); }
+// Any seek or play ends a scan; after one, playback resumes.
+vt.seek = function (t) { const s = stopScan(); Transport.prototype.seek.call(this, t); if (s) this.el.play().catch(() => {}); };
+vt.toggle = function () { if (scan) endScan(); else Transport.prototype.toggle.call(this); };
 vt.r("back").onclick = () => skip(-1);
 vt.r("fwd").onclick = () => skip(1);
 document.addEventListener("fullscreenchange", () =>
@@ -942,7 +993,10 @@ document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
   if (playerEl.style.display === "block") {
     const k = e.key;
-    if (k === " " || k === "k") vt.toggle();
+    if (k === "Escape" && scan) endScan(true);
+    else if (k === " " || k === "k" || (k === "Enter" && scan)) vt.toggle();
+    else if ((k === "ArrowLeft" && e.shiftKey) || k === "MediaRewind") scanStep(-1);
+    else if ((k === "ArrowRight" && e.shiftKey) || k === "MediaFastForward") scanStep(1);
     else if (k === "ArrowLeft") skip(-1);
     else if (k === "ArrowRight") skip(1);
     else if (k === "f") vt.r("fs").click();

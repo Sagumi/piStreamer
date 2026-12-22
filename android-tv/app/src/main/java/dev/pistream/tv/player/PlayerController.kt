@@ -24,6 +24,7 @@ import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.pistream.tv.Api
 import dev.pistream.tv.AudioTrack
@@ -37,6 +38,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
 
 /** A subtitle choice: a file next to the video ("sub0"), or a track inside it. */
 data class TextChoice(val key: String, val label: String, val lang: String?, val group: TrackGroup, val track: Int)
@@ -105,6 +107,8 @@ class PlayerController(
     /** The audio track playing: its index among the file's audio tracks (the server's numbering). */
     var audioSelected by mutableIntStateOf(0); private set
     val audioChoices: List<AudioTrack> get() = detail?.audio.orEmpty()
+    /** Fast forward (> 0) or rewind (< 0) at this many times normal speed; 0 when not scanning. */
+    var scanSpeed by mutableIntStateOf(0); private set
     var upNext by mutableStateOf<Media?>(null); private set
     var upNextIn by mutableIntStateOf(0); private set
 
@@ -127,11 +131,15 @@ class PlayerController(
     private var audioChosen = false
     private var pausedAt = 0L
     private var seekJob: Job? = null
+    private var scanJob: Job? = null
+    /** While scanning: the position shown, and where the scan started (Back returns there). */
+    private var scanAt: Double? = null
+    private var scanFrom = 0.0
     private var upNextJob: Job? = null
     private var messageJob: Job? = null
     private var lastSave = 0L
 
-    fun position(): Double = pendingSeek ?: (offset + player.currentPosition.coerceAtLeast(0) / 1000.0)
+    fun position(): Double = scanAt ?: pendingSeek ?: (offset + player.currentPosition.coerceAtLeast(0) / 1000.0)
 
     fun duration(): Double {
         media?.duration?.takeIf { it > 0 }?.let { return it }
@@ -171,6 +179,7 @@ class PlayerController(
         val d = detail ?: return
         val token = ++loadToken
         val id = d.media.id
+        stopScan()
         mode = m
         ready = false
         loading = true
@@ -247,6 +256,7 @@ class PlayerController(
 
     fun toggle() {
         when {
+            scanSpeed != 0 -> endScan()
             player.isPlaying -> player.pause()
             player.playbackState == Player.STATE_ENDED -> seekTo(0.0)
             // The server drops a session nobody has read from for 3 minutes.
@@ -262,17 +272,86 @@ class PlayerController(
     fun seekTo(target: Double) {
         val d = duration()
         val t = if (d > 0) target.coerceIn(0.0, (d - 2).coerceAtLeast(0.0)) else target.coerceAtLeast(0.0)
+        val scanned = stopScan()
         if (mode == Mode.Direct) {
             pendingSeek = null
             player.seekTo((t * 1000).toLong())
+            if (scanned) player.play()
             return
         }
         pendingSeek = t
         seekJob?.cancel()
         seekJob = scope.launch {
-            delay(700)
+            // Repeated skips: restart the server once they stop. The end of a scan: at once.
+            if (!scanned) delay(700)
             load(mode, t)
         }
+    }
+
+    /**
+     * The remote's fast forward / rewind: the first press scans at ×2, each further press goes
+     * faster, the other button turns back at ×2. Play/OK plays from there, Back returns to
+     * where the scan started. The video is paused meanwhile: in direct play the picture
+     * follows (a keyframe twice a second, which costs the Pi only a few reads); converted
+     * streams only move the clock, so the server restarts just once, where the scan stops.
+     */
+    fun scan(forward: Boolean) {
+        if (media == null || fatal != null || duration() <= 0) return
+        val dir = if (forward) 1 else -1
+        val cur = scanSpeed
+        val speed = if (cur * dir > 0) SCAN_SPEEDS.getOrElse(SCAN_SPEEDS.indexOf(abs(cur)) + 1) { abs(cur) } else SCAN_SPEEDS[0]
+        if (cur == 0) {
+            seekJob?.cancel()
+            scanFrom = position()
+            scanAt = scanFrom
+            pendingSeek = null
+            player.pause()
+            if (mode == Mode.Direct) player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        }
+        scanSpeed = speed * dir
+        if (scanJob?.isActive == true) return
+        scanJob = scope.launch {
+            var last = SystemClock.elapsedRealtime()
+            var lastFrame = 0L
+            while (true) {
+                delay(100)
+                val now = SystemClock.elapsedRealtime()
+                val d = duration()
+                val end = if (d > 0) (d - 2).coerceAtLeast(0.0) else Double.MAX_VALUE
+                val p = ((scanAt ?: return@launch) + scanSpeed * (now - last) / 1000.0).coerceIn(0.0, end)
+                last = now
+                scanAt = p
+                // Reached the start or the end: play from there.
+                if (p <= 0.0 || p >= end) { endScan(); return@launch }
+                if (mode == Mode.Direct && now - lastFrame >= 500 && player.playbackState != Player.STATE_BUFFERING) {
+                    lastFrame = now
+                    player.seekTo((p * 1000).toLong())
+                }
+            }
+        }
+    }
+
+    /** Stop scanning and play from where it got to. */
+    fun endScan() {
+        val t = scanAt ?: return
+        seekTo(t)
+    }
+
+    /** Stop scanning and go back to where it started. */
+    fun cancelScan() {
+        if (scanAt == null) return
+        seekTo(scanFrom)
+    }
+
+    /** Leaves scan mode, if it was on (returns true); the caller decides where to go. */
+    private fun stopScan(): Boolean {
+        if (scanAt == null && scanSpeed == 0) return false
+        scanJob?.cancel()
+        scanJob = null
+        scanAt = null
+        scanSpeed = 0
+        player.setSeekParameters(SeekParameters.DEFAULT)
+        return true
     }
 
     fun next() {
@@ -354,7 +433,7 @@ class PlayerController(
 
     fun save() {
         val m = media ?: return
-        if (!ready || pendingSeek != null) return
+        if (!ready || pendingSeek != null || scanAt != null) return
         val p = position()
         val d = duration().takeIf { it > 0 }
         lastSave = SystemClock.elapsedRealtime()
@@ -514,6 +593,7 @@ class PlayerController(
     fun release() {
         save()
         seekJob?.cancel()
+        scanJob?.cancel()
         upNextJob?.cancel()
         endSession()
         player.removeListener(this)
@@ -522,6 +602,7 @@ class PlayerController(
     }
 
     private companion object {
+        val SCAN_SPEEDS = intArrayOf(2, 4, 8, 16, 32, 64)
         /** In millibels: +600 mB ≈ 2× the amplitude. */
         const val VOLUME_BOOST_MB = 600
     }
