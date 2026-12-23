@@ -51,9 +51,9 @@ class Prefs(context: Context) {
     fun sort(library: String): String = sp.getString("sort:$library", "").orEmpty()
     fun setSort(library: String, value: String) = sp.edit().putString("sort:$library", value).apply()
 
-    /** The genre a library is filtered by ("" = all). */
-    fun genre(library: String): String = sp.getString("genre:$library", "").orEmpty()
-    fun setGenre(library: String, value: String) = sp.edit().putString("genre:$library", value).apply()
+    /** The genres a library is filtered by (empty = all). */
+    fun genres(library: String): Set<String> = sp.getStringSet("genres:$library", null)?.toSet().orEmpty()
+    fun setGenres(library: String, value: Set<String>) = sp.edit().putStringSet("genres:$library", value).apply()
 
     fun api(): Api? = server.takeIf { it.isNotBlank() }?.let { Api(it, user, password) }
 }

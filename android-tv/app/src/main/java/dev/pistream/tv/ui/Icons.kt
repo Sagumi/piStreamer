@@ -71,6 +71,7 @@ object PiIcons {
         "M4.5 13.5a7.7 7.7 0 0 0 13.9 2.9l1.1-1.4" to false, "M19.5 19.2V15h-4.2" to false,
     )
     val check = icon("check", "M5 12.5l4.5 4.5L19 7.5" to false)
+    val chevronDown = icon("chevronDown", "M6.5 9.5l5.5 5.5 5.5-5.5" to false)
 }
 
 /** The round "back 10 s" / "forward 30 s" arrow with the number inside. */

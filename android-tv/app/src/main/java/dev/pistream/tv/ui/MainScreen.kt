@@ -222,15 +222,16 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
     val ctx = LocalContext.current
     val prefix = "lib:${lib.name}"
     var order by remember { mutableStateOf(SortOrder.decode(app.prefs.sort(lib.name))) }
-    var genre by remember { mutableStateOf(app.prefs.genre(lib.name)) }
+    var picked by remember { mutableStateOf(app.prefs.genres(lib.name)) }
     // A new order starts the cards from the top (but coming back from a movie keeps your place).
     var resorted by remember { mutableStateOf(false) }
     Loaded(load(app.refresh, lib.name) { app.library(lib.name) }, onRetry = { app.refresh++ }) { all ->
         val api = requireNotNull(app.api)
-        // The genres in this library (from TMDB); a saved genre no longer in it means all.
+        // The genres in this library (from TMDB). Saved ones no longer in it are left out;
+        // none left means all. A card shows when it has any of the picked genres.
         val genres = remember(all) { all.flatMap { it.genres }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER) }
-        val shown = genre.takeIf { it in genres }.orEmpty()
-        val items = if (shown.isEmpty()) all else all.filter { shown in it.genres }
+        val shown = picked.filter { it in genres }.toSet()
+        val items = if (shown.isEmpty()) all else all.filter { m -> m.genres.any { it in shown } }
         fun Media.keys() = SortKeys(displayTitle, addedAt, displayYear, duration, watched)
         fun Tile.sortedSubtitle(k: SortKeys) = order.subtitle(k)?.let { copy(subtitle = it) } ?: this
 
@@ -302,16 +303,21 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
         }
 
         Column(Modifier.fillMaxSize()) {
-            if (items.isNotEmpty()) SortBar(order, mem, prefix) {
-                order = it
-                resorted = true
-                app.prefs.setSort(lib.name, it.encode())
-            }
-            if (genres.isNotEmpty()) GenreBar(genres, shown, mem, prefix) {
-                genre = it
-                resorted = true
-                app.prefs.setGenre(lib.name, it)
-            }
+            if (all.isNotEmpty()) SortBar(
+                order, mem, prefix,
+                onChange = {
+                    order = it
+                    resorted = true
+                    app.prefs.setSort(lib.name, it.encode())
+                },
+                trailing = {
+                    if (genres.isNotEmpty()) GenreDropdown(genres, shown, mem, prefix) {
+                        picked = it
+                        resorted = true
+                        app.prefs.setGenres(lib.name, it)
+                    }
+                },
+            )
             Box(Modifier.weight(1f)) {
                 Sections(sections, mem, prefix, if (lib.online) "Nothing in ${lib.name} yet." else "${lib.name}'s folder is offline on the server.")
             }

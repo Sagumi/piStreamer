@@ -89,9 +89,17 @@ footer a{text-decoration:underline}
 .tabs button.on{background:var(--accent);color:#111;border-color:var(--accent)}
 .tabs.sort{margin-top:-.3rem;align-items:center}
 .tabs.sort .label{color:var(--muted);font-size:.88em;margin-right:.2rem;min-width:3.2em}
-.tabs.sort + .tabs.sort{margin-top:-.6rem}
-/* Phones: the genres (often 15+) scroll sideways instead of wrapping into many lines. */
-@media(max-width:700px){.tabs.genres{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-1.2rem;padding-right:1.2rem}.tabs.genres button,.tabs.genres .label{flex:none}}
+/* Genre filter: a button that drops down a list of checkboxes. */
+.dd{position:relative;margin-left:.6rem}
+.dd .ddbtn{display:inline-flex;align-items:center;gap:.35em;max-width:16rem}
+.dd .ddbtn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dd .ddbtn.on{background:var(--accent);color:#111;border-color:var(--accent)}
+.ddmenu{position:absolute;top:calc(100% + .35rem);left:0;z-index:12;min-width:13rem;max-width:calc(100vw - 2.4rem);max-height:min(60vh,24rem);overflow:auto;
+  overscroll-behavior:contain;background:var(--panel2);border:1px solid #2a2f39;border-radius:10px;padding:.3rem;box-shadow:0 10px 28px #0009}
+.ddmenu label{display:flex;gap:.6rem;align-items:center;padding:.42rem .6rem;border-radius:6px;cursor:pointer;white-space:nowrap;font-size:.92em}
+.ddmenu label:hover{background:#ffffff12}
+.ddmenu input{accent-color:var(--accent);width:1.05em;height:1.05em;margin:0}
+.ddmenu .all{border-bottom:1px solid #2a2f39;border-radius:6px 6px 0 0;margin-bottom:.2rem}
 .tabs.sort button{font-size:.88em;padding:.3em .8em}
 /* detail modal */
 html.locked{overflow:hidden}
@@ -404,15 +412,44 @@ const groupKeys = (title, items, newestYear) => {
   };
 };
 
+/* ---------- genre filter ---------- */
+function savedGenres(lib) {
+  try { const v = JSON.parse(localStorage[`genres:${lib}`] || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+// Open or closed, and how far its list is scrolled: kept while the library redraws under it.
+const genreMenu = {open: false, scroll: 0};
+function genresLabel(picked) {
+  if (!picked.length) return "All genres";
+  return picked.length <= 2 ? [...picked].sort(byName).join(", ") : `${picked.length} genres`;
+}
+function genreDropdown(genres, picked) {
+  return `<span class="dd"><button class="ddbtn ${picked.length ? "on" : ""}" aria-haspopup="true" aria-expanded="${genreMenu.open}"><span>${esc(genresLabel(picked))}</span>▾</button>
+    <div class="ddmenu" ${genreMenu.open ? "" : "hidden"}>
+      <label class="all"><input type="checkbox" data-all ${picked.length ? "" : "checked"}> All genres</label>
+      ${genres.map(g => `<label><input type="checkbox" value="${esc(g)}" ${picked.includes(g) ? "checked" : ""}> ${esc(g)}</label>`).join("")}
+    </div></span>`;
+}
+function setGenreMenu(open) {
+  genreMenu.open = open;
+  if (!open) genreMenu.scroll = 0;
+  const dd = $(".dd", view);
+  if (!dd) return;
+  $(".ddmenu", dd).hidden = !open;
+  $(".ddbtn", dd).setAttribute("aria-expanded", open);
+}
+// A click anywhere else closes it.
+document.addEventListener("click", e => { if (genreMenu.open && !e.target.closest(".dd")) setGenreMenu(false); });
+
 async function renderLibrary(name, tab) {
   const lib = libraries.find(l => l.name === name);
   if (!lib) return view.innerHTML = `<div class="empty">Unknown library.</div>`;
   const all = await libItems(name);
   const order = sortOf(name);
-  // Genre filter, kept per library like the sort. The choices are the genres in this library (from TMDB).
+  // Genre filter, kept per library like the sort. The choices are the genres in this library (from TMDB);
+  // saved ones no longer in it are left out, none means all. A card shows when it has any picked genre.
   const genres = [...new Set(all.flatMap(m => m.genres || []))].sort(byName);
-  const genre = genres.includes(localStorage[`genre:${name}`]) ? localStorage[`genre:${name}`] : "";
-  const items = genre ? all.filter(m => m.genres?.includes(genre)) : all;
+  const picked = savedGenres(name).filter(g => genres.includes(g));
+  const items = picked.length ? all.filter(m => m.genres?.some(g => picked.includes(g))) : all;
   const movies = sortList(items.filter(m => m.kind === "movie"), order, mediaKeys);
   const shows = groupBy(items.filter(m => m.kind === "episode" || (m.kind === "video" && m.show)), m => m.show);
   const videos = sortList(items.filter(m => m.kind === "video" && !m.show), order, mediaKeys);
@@ -429,9 +466,7 @@ async function renderLibrary(name, tab) {
   let html = `<h1>${esc(name)}</h1>`;
   if (sections.length > 1) html += `<div class="tabs">${sections.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += `<div class="tabs sort"><span class="label">Sort</span>${Object.keys(SORTS).map(by =>
-    `<button data-sort="${by}" class="${by === order.by ? "on" : ""}">${sortLabel(order, by)}</button>`).join("")}</div>`;
-  if (genres.length) html += `<div class="tabs sort genres"><span class="label">Genre</span>${["", ...genres].map(g =>
-    `<button data-genre="${esc(g)}" class="${g === genre ? "on" : ""}">${g ? esc(g) : "All"}</button>`).join("")}</div>`;
+    `<button data-sort="${by}" class="${by === order.by ? "on" : ""}">${sortLabel(order, by)}</button>`).join("")}${genres.length ? genreDropdown(genres, picked) : ""}</div>`;
   const L = enc(name);
   if (tab === "movies") html += `<div class="grid">${movies.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
   if (tab === "videos") html += `<div class="grid wide">${videos.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
@@ -460,10 +495,19 @@ async function renderLibrary(name, tab) {
     localStorage[`sort:${name}`] = `${by}:${(by === order.by ? !order.desc : SORTS[by]) ? "desc" : "asc"}`;
     renderLibrary(name, tab);
   });
-  view.querySelectorAll("[data-genre]").forEach(b => b.onclick = () => {
-    localStorage[`genre:${name}`] = b.dataset.genre;
-    renderLibrary(name, tab);
-  });
+  const dd = $(".dd", view);
+  if (dd) {
+    const menu = $(".ddmenu", dd);
+    $(".ddbtn", dd).onclick = () => setGenreMenu(menu.hidden);
+    menu.scrollTop = genreMenu.scroll;
+    menu.onscroll = () => genreMenu.scroll = menu.scrollTop;
+    menu.onchange = e => {
+      const box = e.target;
+      const next = box.dataset.all !== undefined ? [] : box.checked ? [...picked, box.value] : picked.filter(g => g !== box.value);
+      localStorage[`genres:${name}`] = JSON.stringify(next);
+      renderLibrary(name, tab); // the menu stays open (genreMenu.open)
+    };
+  }
   bindCards(view);
 }
 
@@ -515,6 +559,7 @@ async function route() {
   const hash = location.hash || "#/";
   const parts = hash.slice(2).split("/").map(decodeURIComponent);
   setActive(hash);
+  Object.assign(genreMenu, {open: false, scroll: 0}); // a new page starts with it closed
   try {
     if (parts[0] === "lib") await renderLibrary(parts[1], parts[2]);
     else if (parts[0] === "show") await renderShow(parts[1], parts[2]);
@@ -1033,7 +1078,7 @@ const audio = new (class extends Transport {
 
 /* ---------- keyboard ---------- */
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
+  if (e.target.tagName === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox") return;
   if (playerEl.style.display === "block") {
     const k = e.key;
     if (k === "Escape" && scan) endScan(true);
@@ -1046,7 +1091,7 @@ document.addEventListener("keydown", e => {
     else if (k === "Escape" && !document.fullscreenElement) closePlayer();
     else return;
     e.preventDefault(); wake();
-  } else if (e.key === "Escape") { closeModal(); setMenu(false); }
+  } else if (e.key === "Escape") { closeModal(); setMenu(false); setGenreMenu(false); }
   else if (e.key === "/" ) { e.preventDefault(); $("#search").focus(); }
 });
 window.addEventListener("pagehide", () => {
