@@ -80,7 +80,8 @@ data class Media(
 
 data class Library(val name: String, val kind: String, val count: Int, val online: Boolean)
 data class Home(val continueWatching: List<Media>, val recent: List<Media>)
-data class Subtitle(val index: Int, val label: String, val lang: String)
+/** A subtitle file next to a video. [sdh]: also describes sounds; [forced]: only the foreign lines or signs. */
+data class Subtitle(val index: Int, val label: String, val lang: String, val sdh: Boolean = false, val forced: Boolean = false)
 /** An audio track of a video file; [index] is its position among the file's audio tracks. */
 data class AudioTrack(val index: Int, val label: String, val lang: String, val default: Boolean)
 data class Meta(
@@ -151,7 +152,7 @@ class Api(base: String, user: String?, password: String?) {
         Detail(
             media = media(getJSONObject("media")),
             subtitles = optJSONArray("subtitles")?.objects()?.map {
-                Subtitle(it.getInt("index"), it.optString("label"), it.optString("lang"))
+                Subtitle(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("sdh"), it.optBoolean("forced"))
             }.orEmpty(),
             audio = optJSONArray("audio")?.objects()?.map {
                 AudioTrack(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("default"))

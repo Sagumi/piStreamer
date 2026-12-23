@@ -180,7 +180,7 @@ fn codec_name(c: &str) -> String {
 }
 
 /// English name of an ISO 639-1/639-2 language code, for the common ones.
-fn language_name(code: &str) -> Option<String> {
+pub fn language_name(code: &str) -> Option<String> {
     let name = match code.to_ascii_lowercase().as_str() {
         "en" | "eng" => "English",
         "fr" | "fre" | "fra" => "French",

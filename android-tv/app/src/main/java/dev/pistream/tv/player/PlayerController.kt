@@ -41,7 +41,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 /** A subtitle choice: a file next to the video ("sub0"), or a track inside it. */
-data class TextChoice(val key: String, val label: String, val lang: String?, val group: TrackGroup, val track: Int)
+data class TextChoice(val key: String, val label: String, val lang: String?, val group: TrackGroup, val track: Int, val forced: Boolean = false)
 
 /**
  * Plays a queue of library items. Direct play when the TV can decode the file; otherwise
@@ -539,8 +539,19 @@ class PlayerController(
                 val key = sidecar ?: "emb:${f.id ?: choices.size}"
                 val lang = f.language?.takeIf { it.isNotBlank() && it != "und" }
                 val langName = lang?.let { Locale.forLanguageTag(it).displayLanguage.takeIf { n -> n.isNotBlank() } }
-                val label = f.label?.takeIf { it.isNotBlank() } ?: langName ?: "Track ${choices.size + 1}"
-                choices += TextChoice(key, if (sidecar == null) "$label (in file)" else label, lang, g.mediaTrackGroup, i)
+                if (sidecar != null) {
+                    // The server's label already says SDH or Forced.
+                    val s = detail?.subtitles?.find { "sub${it.index}" == sidecar }
+                    val label = f.label?.takeIf { it.isNotBlank() } ?: langName ?: "Track ${choices.size + 1}"
+                    choices += TextChoice(key, label, lang, g.mediaTrackGroup, i, forced = s?.forced == true)
+                } else {
+                    // In the file: the track's title, else its language. Matroska's "forced" flag
+                    // reaches the player (its hearing-impaired one doesn't: name the track "… SDH").
+                    val forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+                    val label = f.label?.takeIf { it.isNotBlank() } ?: langName ?: "Track ${choices.size + 1}"
+                    val sayForced = forced && !label.contains("forced", ignoreCase = true)
+                    choices += TextChoice(key, label + if (sayForced) " (Forced, in file)" else " (in file)", lang, g.mediaTrackGroup, i, forced)
+                }
             }
         }
         // Sidecar files first, like the web UI lists them.
@@ -549,7 +560,9 @@ class PlayerController(
             // First tracks for this item: pick subtitles in the language chosen last time.
             textInitFor = m.id
             val lang = prefs.subtitleLang
-            textSelected = if (lang.isEmpty()) null else textChoices.firstOrNull { it.lang == lang }?.key
+            // Full subtitles over forced ones (those only cover the foreign lines).
+            textSelected = if (lang.isEmpty()) null else
+                (textChoices.firstOrNull { it.lang == lang && !it.forced } ?: textChoices.firstOrNull { it.lang == lang })?.key
         }
         val c = textChoices.find { it.key == textSelected }
         val selectedNow = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }

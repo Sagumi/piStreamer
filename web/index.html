@@ -823,7 +823,9 @@ async function playVideo(id, detail, startAt) {
   const subSel = vt.r("subs");
   subSel.innerHTML = `<option value="">Subtitles off</option>` + d.subtitles.map(s => `<option value="${s.index}">${esc(s.label)}</option>`).join("");
   vt.r("subsrow").style.display = d.subtitles.length ? "" : "none";
-  subSel.value = localStorage.subsOn && d.subtitles.length ? "0" : "";
+  // Subtitles on: the first full ones (the server lists forced ones after them).
+  const firstSub = d.subtitles.find(s => !s.forced) ?? d.subtitles[0];
+  subSel.value = localStorage.subsOn && firstSub ? String(firstSub.index) : "";
   subSel.onchange = () => { localStorage.subsOn = subSel.value ? "1" : ""; applySubs(); };
   vt.r("next").style.display = d.next ? "" : "none";
   playerEl.style.display = "block";

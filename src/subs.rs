@@ -13,14 +13,88 @@ use std::sync::{Arc, LazyLock};
 #[derive(Serialize)]
 pub struct SubtitleTrack {
     pub index: usize,
+    /// e.g. "English", "English (SDH)", "French (Forced)".
     pub label: String,
     pub lang: String,
+    /// For deaf and hard-of-hearing viewers: also describes sounds and music (SDH, CC).
+    pub sdh: bool,
+    /// Only the lines in another language, or signs: not the whole dialogue.
+    pub forced: bool,
 }
 
-/// Finds subtitle files next to the media file whose name starts with its stem.
+/// What a sidecar's name says after the video's name: "Movie.en.sdh.srt" -> en, SDH.
+#[derive(Debug, Default, PartialEq)]
+struct NameInfo {
+    lang: String,
+    lang_name: Option<String>,
+    sdh: bool,
+    cc: bool,
+    forced: bool,
+    /// Other words, kept in the label ("Commentary").
+    other: Vec<String>,
+}
+
+fn name_info(extra: &str) -> NameInfo {
+    let mut info = NameInfo::default();
+    for (i, word) in extra.split(['.', '_', ' ']).filter(|w| !w.is_empty()).enumerate() {
+        let w = word.to_ascii_lowercase();
+        // The language comes first. "hi" there is Hindi; after a language it means SDH.
+        if i == 0 {
+            // "pt-BR": the name of "pt".
+            if let Some(name) = crate::probe::language_name(w.split('-').next().unwrap_or(&w)) {
+                info.lang = word.to_string();
+                info.lang_name = Some(name);
+                continue;
+            }
+        }
+        match w.as_str() {
+            "sdh" | "hi" | "hoh" | "deaf" => info.sdh = true,
+            "cc" => info.cc = true,
+            "forced" | "foreign" => info.forced = true,
+            // Says nothing to a viewer.
+            "default" | "full" | "subs" | "subtitles" => {}
+            _ => info.other.push(word.to_string()),
+        }
+    }
+    info
+}
+
+impl NameInfo {
+    fn label(&self, index: usize) -> String {
+        let mut label = self.lang_name.clone().unwrap_or_else(|| format!("Subtitles {}", index + 1));
+        for w in &self.other {
+            label.push(' ');
+            label.push_str(w);
+        }
+        let mut flags = vec![];
+        if self.sdh {
+            flags.push("SDH");
+        } else if self.cc {
+            flags.push("CC");
+        }
+        if self.forced {
+            flags.push("Forced");
+        }
+        if !flags.is_empty() {
+            label.push_str(&format!(" ({})", flags.join(", ")));
+        }
+        label
+    }
+}
+
+/// The part of a sidecar's name after the video's: "Movie.en.forced.srt" -> "en.forced".
+fn extra_of(p: &FsPath, stem_len: usize) -> String {
+    let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    name.get(stem_len..).unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_string()
+}
+
+/// Finds subtitle files next to the media file whose name starts with its stem. Ordered by
+/// language, then the full subtitles, SDH, and forced last, so the first in a language is
+/// the one to pick by default. `serve` finds them in the same order.
 fn find(media_path: &str) -> Vec<PathBuf> {
     let path = FsPath::new(media_path);
     let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else { return vec![] };
+    let stem_len = stem.len();
     let stem = stem.to_string_lossy().to_lowercase();
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -32,7 +106,10 @@ fn find(media_path: &str) -> Vec<PathBuf> {
             name.starts_with(&stem) && (name.ends_with(".srt") || name.ends_with(".vtt"))
         })
         .collect();
-    found.sort();
+    found.sort_by_cached_key(|p| {
+        let i = name_info(&extra_of(p, stem_len));
+        (i.lang.to_lowercase(), i.forced, i.sdh || i.cc, p.clone())
+    });
     found
 }
 
@@ -42,16 +119,8 @@ pub fn list(media_path: &str) -> Vec<SubtitleTrack> {
         .into_iter()
         .enumerate()
         .map(|(index, p)| {
-            // "Movie.en.forced.srt" -> "en forced"
-            let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let extra = name.get(stem_len..).unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric());
-            let label = extra.replace(['.', '_'], " ");
-            let lang = extra.split(['.', '_', ' ']).next().unwrap_or("").to_string();
-            SubtitleTrack {
-                index,
-                label: if label.is_empty() { format!("Subtitle {}", index + 1) } else { label },
-                lang,
-            }
+            let info = name_info(&extra_of(&p, stem_len));
+            SubtitleTrack { index, label: info.label(index), sdh: info.sdh || info.cc, forced: info.forced, lang: info.lang }
         })
         .collect()
 }
@@ -135,6 +204,39 @@ pub fn to_vtt(src: &str, offset: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_labels() {
+        let label = |extra: &str| name_info(extra).label(0);
+        assert_eq!(label("en"), "English");
+        assert_eq!(label("en.sdh"), "English (SDH)");
+        assert_eq!(label("eng.HI"), "English (SDH)");
+        assert_eq!(label("en.cc"), "English (CC)");
+        assert_eq!(label("fr.forced"), "French (Forced)");
+        assert_eq!(label("en.sdh.forced"), "English (SDH, Forced)");
+        assert_eq!(label("hi"), "Hindi"); // first: a language
+        assert_eq!(label("pt-BR"), "Portuguese");
+        assert_eq!(label("en.Commentary"), "English Commentary");
+        assert_eq!(label("forced"), "Subtitles 1 (Forced)");
+        assert_eq!(label(""), "Subtitles 1");
+        assert_eq!(label("Director_cut"), "Subtitles 1 Director cut");
+        let i = name_info("en.hi");
+        assert_eq!((i.lang.as_str(), i.sdh, i.forced), ("en", true, false));
+    }
+
+    #[test]
+    fn sidecar_order() {
+        let dir = std::env::temp_dir().join(format!("pistream-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["Movie.mkv", "Movie.en.forced.srt", "Movie.en.sdh.srt", "Movie.en.srt", "Movie.fr.srt", "Movie.fr.forced.srt", "Other.en.srt"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let tracks = list(dir.join("Movie.mkv").to_str().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let labels: Vec<_> = tracks.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["English", "English (SDH)", "English (Forced)", "French", "French (Forced)"]);
+        assert!(tracks[1].sdh && !tracks[1].forced && tracks[2].forced);
+    }
 
     #[test]
     fn srt_to_vtt_with_offset() {
