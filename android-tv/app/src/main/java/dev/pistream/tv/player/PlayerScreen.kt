@@ -62,6 +62,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.IconButton
 import androidx.tv.material3.IconButtonDefaults
@@ -174,6 +176,12 @@ fun PlayerScreen(c: PlayerController, api: Api, onExit: () -> Unit) {
                     }?.let { show(playBtn); swallowUp = k; return@onPreviewKeyEvent true }
                 }
                 if (controls || panel || c.fatal != null || c.upNext != null) return@onPreviewKeyEvent false
+                // During the intro, with the controls hidden, OK presses "Skip intro".
+                if (c.inIntro(pos) && (k == Key.DirectionCenter || k == Key.Enter || k == Key.NumPadEnter)) {
+                    c.skipIntro()
+                    swallowUp = k
+                    return@onPreviewKeyEvent true
+                }
                 val handled = when (k) {
                     Key.DirectionLeft -> { c.skip(-BACK); show(seekBar); true }
                     Key.DirectionRight -> { c.skip(FORWARD); show(seekBar); true }
@@ -214,6 +222,24 @@ fun PlayerScreen(c: PlayerController, api: Api, onExit: () -> Unit) {
         AnimatedVisibility(controls && c.fatal == null && m != null, enter = fadeIn(), exit = fadeOut()) {
             if (m != null) {
                 Controls(c, m, pos, dur, playBtn, seekBar, settingsBtn, onPanel = { panel = true })
+            }
+        }
+
+        // Controls hidden: a "Skip intro" that OK presses (the controls have their own button).
+        AnimatedVisibility(
+            !controls && !panel && c.inIntro(pos),
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Row(
+                Modifier.padding(end = 48.dp, bottom = 48.dp).background(Color.White, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(PiIcons.next, null, Modifier.size(22.dp), tint = Color.Black)
+                Spacer(Modifier.width(10.dp))
+                Text("Skip intro", color = Color.Black, style = MaterialTheme.typography.titleMedium)
             }
         }
 
@@ -302,6 +328,20 @@ private fun Controls(
                     }
                     CtlButton({ c.skip(FORWARD) }) { SkipIcon(FORWARD.toInt(), forward = true, size = 30.dp) }
                     if (c.hasNext) CtlButton({ c.next() }) { Icon(PiIcons.next, "Next", Modifier.size(26.dp)) }
+                }
+                if (c.inIntro(pos)) {
+                    Button(
+                        onClick = { c.skipIntro() },
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        colors = ButtonDefaults.colors(
+                            containerColor = Color.White.copy(alpha = 0.10f), contentColor = Color.White,
+                            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+                        ),
+                    ) {
+                        Icon(PiIcons.next, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Skip intro")
+                    }
                 }
                 CtlButton(onPanel, Modifier.align(Alignment.CenterEnd).focusRequester(settingsBtn)) {
                     Icon(PiIcons.settings, "Audio, subtitles and playback", Modifier.size(26.dp))

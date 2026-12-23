@@ -146,6 +146,7 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
         warn!("metadata: {e:#}");
     }
     info!("scan finished in {:.1}s", started.elapsed().as_secs_f64());
+    state.intros_requested.notify_one();
     Ok(())
 }
 

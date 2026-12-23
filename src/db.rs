@@ -45,6 +45,22 @@ CREATE TABLE IF NOT EXISTS metadata (
     fetched_at    INTEGER NOT NULL
 );
 
+-- Where an episode's intro is (see intro.rs). start NULL: looked, none found.
+CREATE TABLE IF NOT EXISTS intro (
+    media_id    INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    mtime       INTEGER NOT NULL,       -- of the file analysed
+    start       REAL,
+    end         REAL,
+    source      TEXT NOT NULL,          -- chapter | audio | none | alone | chapters
+    analyzed_at INTEGER NOT NULL
+);
+-- Audio fingerprints of episodes' opening minutes, to compare new episodes with.
+CREATE TABLE IF NOT EXISTS fingerprint (
+    media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    mtime    INTEGER NOT NULL,
+    data     BLOB NOT NULL               -- little-endian u32 values
+);
+
 CREATE TABLE IF NOT EXISTS progress (
     media_id   INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
     position   REAL NOT NULL,

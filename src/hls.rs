@@ -95,6 +95,11 @@ impl HlsManager {
         self.sessions.lock().unwrap().get(id).cloned()
     }
 
+    /// How many conversions are running.
+    pub fn active(&self) -> usize {
+        self.sessions.lock().unwrap().len()
+    }
+
     pub fn stop(&self, id: &str) {
         if let Some(s) = self.sessions.lock().unwrap().remove(id) {
             debug!("hls session {id} stopped");

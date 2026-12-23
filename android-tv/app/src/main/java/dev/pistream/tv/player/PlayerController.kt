@@ -269,7 +269,19 @@ class PlayerController(
     /** −10 / +30 s. Repeated presses add up; in HLS modes the server restarts once they stop. */
     fun skip(delta: Double) = seekTo(position() + delta)
 
-    fun seekTo(target: Double) {
+    /** Whether [pos] is in the episode's intro (the "Skip intro" button shows). */
+    fun inIntro(pos: Double): Boolean {
+        val i = detail?.intro ?: return false
+        return scanSpeed == 0 && upNext == null && fatal == null && pos >= i.start && pos < i.end - 1
+    }
+
+    /** Jumps to the end of the intro, at once (no waiting for more presses). */
+    fun skipIntro() {
+        val i = detail?.intro ?: return
+        seekTo(i.end, immediate = true)
+    }
+
+    fun seekTo(target: Double, immediate: Boolean = false) {
         val d = duration()
         val t = if (d > 0) target.coerceIn(0.0, (d - 2).coerceAtLeast(0.0)) else target.coerceAtLeast(0.0)
         val scanned = stopScan()
@@ -283,7 +295,7 @@ class PlayerController(
         seekJob?.cancel()
         seekJob = scope.launch {
             // Repeated skips: restart the server once they stop. The end of a scan: at once.
-            if (!scanned) delay(700)
+            if (!scanned && !immediate) delay(700)
             load(mode, t)
         }
     }

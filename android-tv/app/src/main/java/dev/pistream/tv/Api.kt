@@ -97,7 +97,12 @@ data class Meta(
 /** `photo`: a full URL on the server, or null. */
 data class Person(val name: String, val photo: String?)
 data class Role(val name: String, val character: String?, val photo: String?)
-data class Detail(val media: Media, val subtitles: List<Subtitle>, val audio: List<AudioTrack>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean)
+data class Detail(
+    val media: Media, val subtitles: List<Subtitle>, val audio: List<AudioTrack>, val next: Long?, val meta: Meta?, val ffmpeg: Boolean,
+    /** Where an episode's intro is (seconds), when the server found it. */
+    val intro: Intro? = null,
+)
+data class Intro(val start: Double, val end: Double)
 data class Status(val version: String, val items: Int, val scanning: Boolean, val ffmpeg: Boolean, val tmdb: Boolean)
 data class HlsSession(val session: String, val playlist: String, val start: Double)
 
@@ -167,6 +172,8 @@ class Api(base: String, user: String?, password: String?) {
                     }.orEmpty())
             },
             ffmpeg = optBoolean("ffmpeg", true),
+            intro = optJSONObject("intro")?.let { Intro(it.optDouble("start"), it.optDouble("end")) }
+                ?.takeIf { !it.start.isNaN() && !it.end.isNaN() && it.end > it.start },
         )
     }
 

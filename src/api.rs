@@ -199,6 +199,7 @@ async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> A
     };
     let next = siblings.iter().position(|&x| x == id).and_then(|i| siblings.get(i + 1)).copied();
     let meta = crate::metadata::get(&st, m.meta_key.clone()).await?;
+    let intro = if m.show.is_some() { crate::intro::get(&st, m.id, m.mtime).await? } else { None };
     Ok(Json(json!({
         "media": m,
         "playback": decision,
@@ -206,6 +207,7 @@ async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> A
         "audio": audio,
         "next": next,
         "meta": meta,
+        "intro": intro,
         "ffmpeg": st.ffmpeg_ok,
     })))
 }

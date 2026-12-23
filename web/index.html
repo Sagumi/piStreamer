@@ -142,6 +142,10 @@ html.locked{overflow:hidden}
 .settings select{max-width:60%;font-size:.95em}
 #player.idle .top,#player.idle .controls{opacity:0}
 #player.idle{cursor:none}
+/* Shown during an episode's intro (found by the server), with or without the controls. */
+#player .skipintro{position:absolute;right:max(1.4rem,env(safe-area-inset-right));bottom:7.2rem;z-index:3;font-size:1.02rem;font-weight:600;
+  padding:.65em 1.2em;border-radius:8px;background:#000b;color:#fff;border:1px solid #fff8;backdrop-filter:blur(6px);cursor:pointer}
+#player .skipintro:hover{background:#fff;color:#111}
 #player .msg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#000a;padding:.7rem 1.1rem;border-radius:10px;display:none;text-align:center;pointer-events:none}
 /* No double-tap-to-zoom on the video: double taps seek. */
 #player video{touch-action:manipulation}
@@ -201,6 +205,7 @@ body.audio main{padding-bottom:6rem}
 <div id="player">
   <video playsinline></video>
   <div class="msg"></div>
+  <button class="skipintro" hidden title="Skip intro (S)">Skip intro</button>
   <div class="seekfx" data-side="-1" aria-hidden="true"><div class="ic"></div><span></span></div>
   <div class="seekfx" data-side="1" aria-hidden="true"><div class="ic"></div><span></span></div>
   <div class="top"><button data-r="close" data-icon="close" title="Close (Esc)" aria-label="Close"></button><div class="title"></div></div>
@@ -848,6 +853,7 @@ function applySubs() {
 }
 function closePlayer() {
   cancelSkip();
+  skipIntroBtn.hidden = true;
   setSettings(false);
   vt.stop();
   playerEl.style.display = "none";
@@ -1001,6 +1007,27 @@ video.addEventListener("waiting", () => msg("Buffering…", 0));
 video.addEventListener("playing", () => msg(""));
 // Allow another automatic retry only once playback has really progressed.
 video.addEventListener("timeupdate", () => { if (video.currentTime > 3) vt.retried = false; });
+
+/* ---------- skip intro ---------- */
+// The server finds episodes' intros (theme song or "Intro" chapter); the button shows while
+// one plays, and jumps to its end.
+const skipIntroBtn = $("#player .skipintro");
+function introNow() {
+  const i = current?.intro;
+  if (!i || scan || !vt.media) return null;
+  const p = vt.position();
+  return p >= i.start && p < i.end - 1 ? i : null;
+}
+function updateSkipIntro() { skipIntroBtn.hidden = !introNow(); }
+function skipIntro() {
+  const i = introNow();
+  if (!i) return;
+  skipIntroBtn.hidden = true;
+  vt.seek(i.end);
+}
+skipIntroBtn.onclick = e => { e.stopPropagation(); skipIntro(); };
+video.addEventListener("timeupdate", updateSkipIntro);
+video.addEventListener("seeking", updateSkipIntro);
 vt.onfail = text => msg(text, 0);
 video.addEventListener("ended", () => {
   // A transcode can end early if ffmpeg is killed; only treat it as finished near the end.
@@ -1090,6 +1117,7 @@ document.addEventListener("keydown", e => {
     else if (k === "ArrowLeft") skip(-1);
     else if (k === "ArrowRight") skip(1);
     else if (k === "f") vt.r("fs").click();
+    else if ((k === "s" || k === "S") && introNow()) skipIntro();
     else if (k === "Escape" && !document.fullscreenElement) closePlayer();
     else return;
     e.preventDefault(); wake();

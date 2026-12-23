@@ -36,6 +36,12 @@ extra_video_args = []
 tmdb_api_key = ""
 language = "en-US"
 
+# "Skip intro" for TV episodes: after each scan, the server compares the episodes' audio
+# to find their theme song (ffmpeg decodes the first minutes of each episode's sound,
+# once). Chapters named "Intro" are used as they are.
+[intros]
+detect = true
+
 # One [[library]] block per folder. kind = "movies" | "shows" | "music" | "mixed"
 [[library]]
 name = "Movies"

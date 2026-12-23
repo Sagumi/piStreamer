@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod db;
 mod hls;
+mod intro;
 mod metadata;
 mod naming;
 mod probe;
@@ -32,6 +33,8 @@ pub struct AppState {
     pub thumb_slots: Semaphore,
     pub scanning: AtomicBool,
     pub scan_requested: Notify,
+    /// Wakes the intro detection after a scan.
+    pub intros_requested: Notify,
     pub hls: Arc<hls::HlsManager>,
     pub tmdb: Option<metadata::Tmdb>,
 }
@@ -92,6 +95,7 @@ async fn main() -> Result<()> {
         thumb_slots: Semaphore::new(1),
         scanning: AtomicBool::new(false),
         scan_requested: Notify::new(),
+        intros_requested: Notify::new(),
         hls: Arc::new(hls::HlsManager::new(cfg.data_dir.join("hls"))),
         ffmpeg_ok,
         ffprobe_ok,
@@ -114,6 +118,17 @@ async fn main() -> Result<()> {
                     _ = tokio::time::sleep(Duration::from_secs(minutes * 60)) => {}
                     _ = scan_state.scan_requested.notified() => {}
                 }
+            }
+        }
+    });
+
+    // Intro detection: slow (it decodes audio), so apart from the scan, one episode at a time.
+    let intro_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            intro_state.intros_requested.notified().await;
+            if let Err(e) = intro::analyze_pending(&intro_state).await {
+                warn!("intro detection failed: {e:#}");
             }
         }
     });

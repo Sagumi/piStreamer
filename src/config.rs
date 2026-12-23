@@ -19,6 +19,8 @@ pub struct Config {
     pub transcode: Transcode,
     #[serde(default)]
     pub metadata: Metadata,
+    #[serde(default)]
+    pub intros: Intros,
     #[serde(default, rename = "library")]
     pub libraries: Vec<Library>,
 }
@@ -111,6 +113,19 @@ impl Default for Metadata {
             tmdb_api_url: "https://api.themoviedb.org/3".into(),
             tmdb_image_url: "https://image.tmdb.org/t/p".into(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Intros {
+    /// Find TV episodes' intros (for "Skip intro") by comparing the episodes' audio.
+    pub detect: bool,
+}
+
+impl Default for Intros {
+    fn default() -> Self {
+        Self { detect: true }
     }
 }
 
