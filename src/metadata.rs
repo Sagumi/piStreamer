@@ -5,6 +5,10 @@
 //! in the `metadata` table, including "not found" (retried after 30 days).
 //! The director (or a show's creators) and top-billed cast come from a second request
 //! per title, made once (`metadata.people`); their photos are downloaded when first shown.
+//! Episode names come from one request per season of each matched show (`tv_episode`),
+//! by season and episode number. A season is asked again when a file without a name was
+//! added since, and at most daily while one of its episodes still has no name (a show
+//! still airing).
 //! Images are downloaded the first time they're shown and kept in `data_dir/meta/`.
 
 use crate::config;
@@ -21,6 +25,8 @@ use tracing::{info, warn};
 const RETRY_NOT_FOUND_SECS: i64 = 30 * 24 * 3600;
 /// How many cast members to keep, in billing order (TMDB's own page shows about this many).
 const TOP_CAST: usize = 10;
+/// How long before a season with unnamed episodes is asked again.
+const RETRY_SEASON_SECS: i64 = 24 * 3600;
 
 pub struct Tmdb {
     client: reqwest::Client,
@@ -59,6 +65,29 @@ impl Item {
     fn year(&self) -> Option<i64> {
         self.release_date.as_deref().or(self.first_air_date.as_deref())?.get(..4)?.parse().ok()
     }
+}
+
+/// The part of /tv/{id}/season/{n} used for episode names.
+#[derive(Debug, Deserialize)]
+struct Season {
+    #[serde(default)]
+    episodes: Vec<EpisodeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EpisodeEntry {
+    episode_number: i64,
+    name: Option<String>,
+}
+
+/// TMDB's placeholder names for episodes nobody has named yet ("Episode 3", "Épisode 3",
+/// "TBA"): not worth replacing the file's own title with.
+fn real_episode_name(name: Option<String>) -> Option<String> {
+    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:(?:episode|épisode|episodio|episódio|folge|aflevering|afsnit|avsnitt|jakso|odcinek|epizoda|серия|эпизод|第)\s*\d+(?:\s*話)?|\d+|tba|tbd|n/?a)$").unwrap()
+    });
+    let name = name?.trim().to_string();
+    (!name.is_empty() && !PLACEHOLDER.is_match(&name)).then_some(name)
 }
 
 /// The parts of /movie/{id} and /tv/{id}?append_to_response=credits used for `People` and genres.
@@ -296,6 +325,15 @@ impl Tmdb {
         Ok((d.into(), genres))
     }
 
+    /// Episode number to name for one season; `None` when TMDB has no such season.
+    async fn season(&self, tv_id: i64, season: i64) -> Result<Option<Vec<(i64, Option<String>)>>> {
+        match self.get::<Season>(&format!("/tv/{tv_id}/season/{season}"), &[]).await {
+            Ok(s) => Ok(Some(s.episodes.into_iter().map(|e| (e.episode_number, real_episode_name(e.name))).collect())),
+            Err(e) if e.is::<NotFound>() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     async fn lookup(&self, q: &Query<'_>) -> Result<Option<(String, Item)>> {
         match *q {
             Query::ById { media_type, id } => match self.get::<Item>(&format!("/{media_type}/{id}"), &[]).await {
@@ -380,7 +418,8 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
     if !keys.is_empty() && !lookup_all(st, tmdb, keys).await? {
         return Ok(());
     }
-    fetch_people(st, tmdb).await
+    fetch_people(st, tmdb).await?;
+    fetch_seasons(st, tmdb).await
 }
 
 /// Returns false when it stopped early (bad key, network trouble).
@@ -464,6 +503,63 @@ async fn fetch_people(st: &AppState, tmdb: &Tmdb) -> Result<()> {
         st.db
             .call(move |c| {
                 c.execute("UPDATE metadata SET people = ?1, genres = ?2 WHERE key = ?3", params![json, genres, key])?;
+                Ok(())
+            })
+            .await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    Ok(())
+}
+
+/// Fetches the episode names of every season the library has episodes of, for matched
+/// shows: seasons never fetched, and seasons in which one of the library's episodes has no
+/// name yet, when that file is newer than the fetch or the fetch is over a day old.
+async fn fetch_seasons(st: &AppState, tmdb: &Tmdb) -> Result<()> {
+    let cutoff = now() - RETRY_SEASON_SECS;
+    let todo: Vec<(i64, i64)> = st
+        .db
+        .call(move |c| {
+            Ok(c.prepare(
+                "SELECT DISTINCT d.tmdb_id, m.season FROM media m \
+                 JOIN metadata d ON d.key = m.meta_key AND d.media_type = 'tv' AND d.tmdb_id IS NOT NULL \
+                 LEFT JOIN tv_season s ON s.tv_id = d.tmdb_id AND s.season = m.season \
+                 LEFT JOIN tv_episode e ON e.tv_id = d.tmdb_id AND e.season = m.season AND e.episode = m.episode \
+                 WHERE m.season IS NOT NULL AND m.episode IS NOT NULL \
+                 AND (s.tv_id IS NULL OR (e.name IS NULL AND (s.fetched_at < ?1 OR m.added_at > s.fetched_at))) \
+                 ORDER BY d.tmdb_id, m.season",
+            )?
+            .query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+        })
+        .await?;
+    if todo.is_empty() {
+        return Ok(());
+    }
+    info!("fetching TMDB episode names for {} seasons", todo.len());
+    for (tv_id, season) in todo {
+        let episodes = match tmdb.season(tv_id, season).await {
+            Ok(e) => e.unwrap_or_default(),
+            Err(e) => {
+                warn!("TMDB episodes of show {tv_id} season {season} failed, will retry after the next scan: {e:#}");
+                break;
+            }
+        };
+        st.db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                // A name TMDB had before stays when TMDB now has none (it never removes one on purpose).
+                for (episode, name) in episodes {
+                    tx.execute(
+                        "INSERT INTO tv_episode (tv_id, season, episode, name) VALUES (?1,?2,?3,?4) \
+                         ON CONFLICT DO UPDATE SET name = COALESCE(excluded.name, name)",
+                        params![tv_id, season, episode, name],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO tv_season (tv_id, season, fetched_at) VALUES (?1,?2,?3)",
+                    params![tv_id, season, now()],
+                )?;
+                tx.commit()?;
                 Ok(())
             })
             .await?;
@@ -636,6 +732,20 @@ mod tests {
         let p = People::from(serde_json::from_str::<Details>(r#"{"created_by": [{"name": "V"}]}"#).unwrap());
         assert_eq!(names(&p.creators), ["V"]);
         assert!(valid_photo("x-Y_9.jpg") && !valid_photo("a/b.jpg") && !valid_photo(".jpg") && !valid_photo("a.txt"));
+    }
+
+    #[test]
+    fn episode_names() {
+        let n = |s: &str| real_episode_name(Some(s.to_string()));
+        assert_eq!(n("Pilot").as_deref(), Some("Pilot"));
+        assert_eq!(n(" Ozymandias ").as_deref(), Some("Ozymandias"));
+        assert_eq!(n("Episode 3"), None);
+        assert_eq!(n("Épisode 12"), None);
+        assert_eq!(n("TBA"), None);
+        assert_eq!(n(""), None);
+        assert_eq!(n("Episode 3: The Return").as_deref(), Some("Episode 3: The Return"));
+        assert_eq!(n("Chapter 1").as_deref(), Some("Chapter 1"));
+        assert_eq!(real_episode_name(None), None);
     }
 
     #[test]

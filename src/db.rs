@@ -45,6 +45,23 @@ CREATE TABLE IF NOT EXISTS metadata (
     fetched_at    INTEGER NOT NULL
 );
 
+-- Episode names from TMDB, by show (metadata.tmdb_id), season and episode number.
+-- name NULL: TMDB has the episode but no real name for it yet ("Episode 3", "TBA").
+CREATE TABLE IF NOT EXISTS tv_episode (
+    tv_id   INTEGER NOT NULL,
+    season  INTEGER NOT NULL,
+    episode INTEGER NOT NULL,
+    name    TEXT,
+    PRIMARY KEY (tv_id, season, episode)
+);
+-- When each season's episode list was last fetched (also when TMDB doesn't have it).
+CREATE TABLE IF NOT EXISTS tv_season (
+    tv_id      INTEGER NOT NULL,
+    season     INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (tv_id, season)
+);
+
 -- Where an episode's intro is (see intro.rs). start NULL: looked, none found.
 CREATE TABLE IF NOT EXISTS intro (
     media_id    INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
@@ -105,6 +122,23 @@ impl Db {
         if !has_genres {
             conn.execute_batch("ALTER TABLE metadata ADD COLUMN genres TEXT;")?;
         }
+        // And the last episode of files holding several ("S01E01-E02"), filled in from
+        // the file names of what was scanned before (files that haven't changed aren't parsed again).
+        let has_episode_end = conn
+            .prepare("SELECT 1 FROM pragma_table_info('media') WHERE name = 'episode_end'")?
+            .exists([])?;
+        if !has_episode_end {
+            conn.execute_batch("ALTER TABLE media ADD COLUMN episode_end INTEGER;")?;
+            let rows: Vec<(i64, String)> = conn
+                .prepare("SELECT id, path FROM media WHERE episode IS NOT NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (id, path) in rows {
+                if let Some(end) = crate::naming::episode_end(Path::new(&path)) {
+                    conn.execute("UPDATE media SET episode_end = ?1 WHERE id = ?2", rusqlite::params![end, id])?;
+                }
+            }
+        }
         // Version 1: people gained photos; 2: TMDB person ids; 3: genres.
         // Fetch them all again (once, after the next scan).
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -150,6 +184,8 @@ pub struct Media {
     pub show: Option<String>,
     pub season: Option<i64>,
     pub episode: Option<i64>,
+    /// The last episode, for a file holding several ("S01E01-E02"); else null.
+    pub episode_end: Option<i64>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub track: Option<i64>,
@@ -174,9 +210,14 @@ pub struct Media {
     pub genres: Vec<String>,
 }
 
-pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, m.title, m.show, m.season, \
+/// An episode's title is TMDB's name for it when there is one, else the one from the file name.
+/// A file holding several episodes gets their names joined: "The Boy in the Iceberg / The Avatar Returns".
+pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, \
+    COALESCE((SELECT group_concat(e.name, ' / ' ORDER BY e.episode) FROM tv_episode e \
+              WHERE d.media_type = 'tv' AND e.tv_id = d.tmdb_id AND e.season = m.season \
+              AND e.episode BETWEEN m.episode AND COALESCE(m.episode_end, m.episode)), m.title), m.show, m.season, \
     m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
-    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres";
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end";
 pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id \
     LEFT JOIN metadata d ON d.key = m.meta_key AND d.tmdb_id IS NOT NULL";
 
@@ -197,6 +238,7 @@ impl Media {
             show: r.get(5)?,
             season: r.get(6)?,
             episode: r.get(7)?,
+            episode_end: r.get(27)?,
             artist: r.get(8)?,
             album: r.get(9)?,
             track: r.get(10)?,

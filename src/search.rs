@@ -159,6 +159,7 @@ mod tests {
             show: None,
             season: None,
             episode: None,
+            episode_end: None,
             artist: None,
             album: None,
             track: None,

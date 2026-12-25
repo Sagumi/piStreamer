@@ -19,6 +19,8 @@ data class Media(
     val show: String?,
     val season: Int?,
     val episode: Int?,
+    /** The last episode, for a file holding several ("S01E01-E02"). */
+    val episodeEnd: Int? = null,
     val artist: String?,
     val album: String?,
     val track: Int?,
@@ -47,7 +49,8 @@ data class Media(
     val isEpisodeLike: Boolean get() = kind == "episode" || (kind == "video" && show != null)
 
     val epCode: String
-        get() = if (season != null && episode != null) String.format(Locale.ROOT, "S%02dE%02d", season, episode)
+        get() = if (season != null && episode != null) String.format(Locale.ROOT, "S%02dE%02d", season, episode) +
+            (episodeEnd?.let { String.format(Locale.ROOT, "–E%02d", it) } ?: "")
         else if (episode != null) "E$episode" else ""
 
     /** The line under a card's title. */
@@ -266,6 +269,7 @@ class Api(base: String, user: String?, password: String?) {
             show = o.stringOrNull("show"),
             season = o.intOrNull("season"),
             episode = o.intOrNull("episode"),
+            episodeEnd = o.intOrNull("episode_end"),
             artist = o.stringOrNull("artist"),
             album = o.stringOrNull("album"),
             track = o.intOrNull("track"),

@@ -14,10 +14,13 @@ pub const AUDIO_EXTS: &[&str] = &[
 ];
 
 static EPISODE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(.*?)[\s._\-\[\(]*\bs(\d{1,2})[\s._\-]*e(\d{1,3})(?:[\s._\-]*e\d{1,3})*").unwrap()
+    // Groups 4/5: the last episode of a double one, "S01E01E02", "S01E01-E02" or "S01E01-02".
+    Regex::new(r"(?i)^(.*?)[\s._\-\[\(]*\bs(\d{1,2})[\s._\-]*e(\d{1,3})(?:[\s._\-]*e(\d{1,3})|-(\d{2,3})\b)*").unwrap()
 });
-static EPISODE_X: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(.*?)[\s._\-]*\b(\d{1,2})x(\d{2,3})\b").unwrap());
+static EPISODE_X: LazyLock<Regex> = LazyLock::new(|| {
+    // Group 4: "1x01-02" or "1x01-1x02".
+    Regex::new(r"(?i)^(.*?)[\s._\-]*\b(\d{1,2})x(\d{2,3})\b(?:-(?:\d{1,2}x)?(\d{2,3})\b)?").unwrap()
+});
 static YEAR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(.*)[\s._\-\(\[]+((?:19|20)\d{2})(?:[\s._\-\)\]]|$)").unwrap()
 });
@@ -43,6 +46,8 @@ pub struct Parsed {
     pub show: Option<String>,
     pub season: Option<i64>,
     pub episode: Option<i64>,
+    /// The last episode a file holds, when it holds several ("S01E01-E02").
+    pub episode_end: Option<i64>,
     pub artist: Option<String>,
     pub album: Option<String>,
     pub track: Option<i64>,
@@ -117,6 +122,7 @@ pub fn parse(path: &Path, root: &Path, lib_kind: LibraryKind) -> Parsed {
 
 fn parse_episode(stem: &str, dirs: &[String], prefer_dir: bool) -> Option<Parsed> {
     let caps = EPISODE.captures(stem).or_else(|| EPISODE_X.captures(stem))?;
+    let episode_end = last_episode(&caps);
     let prefix = clean(strip_junk(caps.get(1).map_or("", |m| m.as_str())));
     let season: i64 = caps[2].parse().ok()?;
     let episode: i64 = caps[3].parse().ok()?;
@@ -149,8 +155,23 @@ fn parse_episode(stem: &str, dirs: &[String], prefer_dir: bool) -> Option<Parsed
         show: Some(show),
         season: Some(season),
         episode: Some(episode),
+        episode_end,
         ..Default::default()
     })
+}
+
+/// The last episode of a double (or longer) episode, if the name gives one that follows.
+fn last_episode(caps: &regex::Captures) -> Option<i64> {
+    let first: i64 = caps[3].parse().ok()?;
+    let end = [4, 5].iter().filter_map(|&i| caps.get(i)?.as_str().parse::<i64>().ok()).max()?;
+    (end > first && end - first <= 10).then_some(end)
+}
+
+/// `last_episode` for a file name alone (to fill in files scanned before it existed).
+pub fn episode_end(path: &Path) -> Option<i64> {
+    let stem = path.file_stem()?.to_string_lossy();
+    let caps = EPISODE.captures(&stem).or_else(|| EPISODE_X.captures(&stem))?;
+    last_episode(&caps)
 }
 
 fn parse_movie(stem: &str) -> Parsed {
@@ -242,6 +263,24 @@ mod tests {
         let e = p("/lib/stuff/The Office 3x05 1080p.mp4", LibraryKind::Mixed);
         assert_eq!(e.show.as_deref(), Some("The Office"));
         assert_eq!((e.season, e.episode), (Some(3), Some(5)));
+        assert_eq!(e.episode_end, None);
+    }
+
+    #[test]
+    fn double_episodes() {
+        let range = |path: &str| {
+            let e = p(path, LibraryKind::Shows);
+            (e.episode, e.episode_end, e.title)
+        };
+        let t = |s: &str| s.to_string();
+        assert_eq!(range("/lib/Avatar/Season 1/Avatar S01E01-E02 - The Avatar Returns [Part 1 & 2].m4v"),
+                   (Some(1), Some(2), t("The Avatar Returns [Part 1 & 2]")));
+        assert_eq!(range("/lib/X/X.S02E05E06.Two.Parter.mkv"), (Some(5), Some(6), t("Two Parter")));
+        assert_eq!(range("/lib/X/X S02E05-06 - Two Parter.mkv"), (Some(5), Some(6), t("Two Parter")));
+        assert_eq!(range("/lib/X/X 2x05-2x06 Two Parter.mkv"), (Some(5), Some(6), t("Two Parter")));
+        assert_eq!(range("/lib/X/X S01E05 - 24 Hours.mkv"), (Some(5), None, t("24 Hours")));
+        assert_eq!(range("/lib/X/X S01E05-04.mkv").1, None); // not a range that goes forward
+        assert_eq!(episode_end(Path::new("/x/X S01E19-E20 - Siege.mp4")), Some(20));
     }
 
     #[test]

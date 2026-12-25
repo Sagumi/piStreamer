@@ -106,20 +106,20 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
                             tx.execute(
                                 "UPDATE media SET kind=?2, title=?3, show=?4, season=?5, episode=?6, \
                                  artist=?7, album=?8, track=?9, year=?10, size=?11, mtime=?12, \
-                                 container=?13, probed=0, meta_key=NULL WHERE id=?1",
+                                 container=?13, probed=0, meta_key=NULL, episode_end=?14 WHERE id=?1",
                                 params![id, p.kind, p.title, p.show, p.season, p.episode, p.artist,
-                                        p.album, p.track, p.year, f.size, f.mtime, ext],
+                                        p.album, p.track, p.year, f.size, f.mtime, ext, p.episode_end],
                             )?;
                             updated += 1;
                         }
                         None => {
                             tx.execute(
                                 "INSERT INTO media (library, kind, path, title, show, season, episode, \
-                                 artist, album, track, year, size, mtime, container, added_at) \
-                                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                                 artist, album, track, year, size, mtime, container, added_at, episode_end) \
+                                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                                 params![lib.name, p.kind, path_str, p.title, p.show, p.season,
                                         p.episode, p.artist, p.album, p.track, p.year, f.size,
-                                        f.mtime, ext, now()],
+                                        f.mtime, ext, now(), p.episode_end],
                             )?;
                             added += 1;
                         }
