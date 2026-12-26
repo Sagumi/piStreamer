@@ -555,8 +555,31 @@ async function renderAlbum(lib, artist, album) {
 }
 
 async function renderSearch(q) {
+  // Best matches first within each section. "matches" says what matched: an episode found by its
+  // show stands for the show, a track found by its album or artist for the album.
   const items = await api(`/api/media?q=${enc(q)}`);
-  view.innerHTML = `<h1>Results for “${esc(q)}”</h1>` + (items.length ? `<div class="grid">${items.map(m => mediaCard(m)).join("")}</div>` : `<div class="empty">No matches.</div>`);
+  const hit = (m, ...fields) => (m.matches || ["title"]).some(f => fields.includes(f));
+  const episodeLike = m => m.kind === "episode" || (m.kind === "video" && m.show);
+  const firstOf = (list, key) => { const seen = new Set(); return list.filter(m => !seen.has(key(m)) && seen.add(key(m))); };
+  const movies = items.filter(m => m.kind === "movie" || (m.kind === "video" && !m.show));
+  const shows = firstOf(items.filter(m => episodeLike(m) && hit(m, "show")), m => `${m.library}\u0000${m.show}`);
+  const episodes = items.filter(m => episodeLike(m) && hit(m, "title"));
+  const albums = firstOf(items.filter(m => m.kind === "track" && hit(m, "album", "artist")),
+    m => `${m.library}\u0000${m.artist || "Unknown artist"}\u0000${m.album || "Unknown album"}`);
+  const tracks = items.filter(m => m.kind === "track" && hit(m, "title"));
+
+  const section = (title, list, cls, card) => list.length ? `<h2>${title}</h2><div class="${cls}">${list.map(card).join("")}</div>` : "";
+  const html = [
+    section("Movies", movies, "grid", m => mediaCard(m)),
+    section("TV shows", shows, "grid", m => groupCard(`#/show/${enc(m.library)}/${enc(m.show)}`, m.id, ICON.show, showOf(m), m.library)),
+    section("Episodes", episodes, "grid wide", m => mediaCard(m, true)),
+    section("Albums", albums, "grid square", m => {
+      const artist = m.artist || "Unknown artist", album = m.album || "Unknown album";
+      return groupCard(`#/album/${enc(m.library)}/${enc(artist)}/${enc(album)}`, m.id, ICON.album, album, artist);
+    }),
+    section("Tracks", tracks, "grid square", m => mediaCard(m, false, [m.artist, m.album].filter(Boolean).join(" · "))),
+  ].join("");
+  view.innerHTML = `<h1>Results for “${esc(q)}”</h1>` + (html || `<div class="empty">No matches.</div>`);
   bindCards(view);
 }
 

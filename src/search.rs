@@ -74,27 +74,51 @@ fn typos_within(needle: &[char], text: &[char], max: usize) -> Option<usize> {
 }
 
 /// Keeps the items matching `query` (best matches first, then A–Z), at most `limit`.
+/// Each says what matched in `matches`: "title" (for a movie, its TMDB title too), "show"
+/// (an episode's show, by folder or TMDB name), "artist" or "album". Episodes that only
+/// match by their show are kept one per show, and tracks that only match by their album
+/// or artist one per album: the apps show those as the show or the album.
 pub fn rank(items: Vec<Media>, query: &str, limit: usize) -> Vec<Media> {
     let needle: Vec<char> = fold(query.trim()).chars().collect();
     if needle.is_empty() {
         return Vec::new();
     }
     let max = allowed_typos(needle.len());
+    let typos = |f: Option<&String>| f.and_then(|f| typos_within(&needle, &fold(f).chars().collect::<Vec<_>>(), max));
     let mut hits: Vec<(usize, String, Media)> = items
         .into_iter()
-        .filter_map(|m| {
-            let fields = [Some(&m.title), m.show.as_ref(), m.artist.as_ref(), m.album.as_ref(), m.tmdb_title.as_ref()];
-            let typos = fields
-                .into_iter()
-                .flatten()
-                .filter_map(|f| typos_within(&needle, &fold(f).chars().collect::<Vec<_>>(), max))
-                .min()?;
-            Some((typos, fold(&m.title), m))
+        .filter_map(|mut m| {
+            let episode_like = m.show.is_some() && (m.kind == "episode" || m.kind == "video");
+            // A movie's TMDB title is its title; an episode's is its show's.
+            let tmdb = typos(m.tmdb_title.as_ref());
+            let fields = [
+                ("title", typos(Some(&m.title)).into_iter().chain(tmdb.filter(|_| !episode_like)).min()),
+                ("show", typos(m.show.as_ref()).into_iter().chain(tmdb.filter(|_| episode_like)).min()),
+                ("artist", typos(m.artist.as_ref())),
+                ("album", typos(m.album.as_ref())),
+            ];
+            let best = fields.iter().filter_map(|f| f.1).min()?;
+            m.matches = fields.iter().filter(|f| f.1.is_some()).map(|f| f.0).collect();
+            Some((best, fold(&m.title), m))
         })
         .collect();
     hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    hits.truncate(limit);
-    hits.into_iter().map(|(_, _, m)| m).collect()
+    let mut groups = std::collections::HashSet::new();
+    hits.into_iter()
+        .map(|(_, _, m)| m)
+        .filter(|m| {
+            let group = match m.kind.as_str() {
+                "track" if m.matches.iter().any(|f| *f == "album" || *f == "artist") => {
+                    Some(format!("album\0{}\0{}\0{}", m.library, m.artist.as_deref().unwrap_or(""), m.album.as_deref().unwrap_or("")))
+                }
+                _ if m.matches.contains(&"show") => Some(format!("show\0{}\0{}", m.library, m.show.as_deref().unwrap_or(""))),
+                _ => None,
+            };
+            let new_group = group.is_some_and(|g| groups.insert(g));
+            m.matches.contains(&"title") || new_group
+        })
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
@@ -179,7 +203,42 @@ mod tests {
             tmdb_title: None,
             tmdb_year: None,
             genres: vec![],
+            matches: vec![],
         }
+    }
+
+    fn episode(id: i64, show: &str, title: &str) -> Media {
+        Media { kind: "episode".into(), show: Some(show.into()), library: "TV".into(), ..media(id, title) }
+    }
+
+    fn track(id: i64, artist: &str, album: &str, title: &str) -> Media {
+        Media { kind: "track".into(), artist: Some(artist.into()), album: Some(album.into()), library: "Music".into(), ..media(id, title) }
+    }
+
+    #[test]
+    fn says_what_matched_and_keeps_one_per_show_or_album() {
+        let items = vec![
+            episode(1, "Avatar", "The Boy in the Iceberg"),
+            episode(2, "Avatar", "Avatar Roku"),
+            episode(3, "Avatar", "Jet"),
+            episode(4, "Other", "Avatar Day"),
+            media(5, "Avatar"),
+            track(6, "Avatar", "Avatar Country", "Intro"),
+            track(7, "Avatar", "Avatar Country", "Glory to Our King"),
+            track(8, "Someone", "Songs", "Avatar Song"),
+        ];
+        let hits = rank(items, "avatar", 100);
+        let got: Vec<(i64, Vec<&str>)> = hits.iter().map(|m| (m.id, m.matches.clone())).collect();
+        assert_eq!(
+            got,
+            [
+                (5, vec!["title"]),
+                (4, vec!["title"]),
+                (2, vec!["title", "show"]), // also stands for the show: 1 and 3 are left out
+                (8, vec!["title"]),
+                (7, vec!["artist", "album"]), // stands for the album (A–Z first): 6 is left out
+            ]
+        );
     }
 
     #[test]

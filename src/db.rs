@@ -208,6 +208,9 @@ pub struct Media {
     pub tmdb_year: Option<i64>,
     /// TMDB genres (for an episode: the show's); empty when unknown.
     pub genres: Vec<String>,
+    /// Search results only: what matched the query (see `search::rank`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<&'static str>,
 }
 
 /// An episode's title is TMDB's name for it when there is one, else the one from the file name.
@@ -261,6 +264,7 @@ impl Media {
                 .get::<_, Option<String>>(26)?
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
+            matches: vec![],
         })
     }
 

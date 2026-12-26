@@ -39,6 +39,8 @@ data class Media(
     val addedAt: Long? = null,
     /** TMDB genres (an episode has its show's). */
     val genres: List<String> = emptyList(),
+    /** Search results only: what matched ("title", "show", "artist", "album"). */
+    val matches: List<String> = emptyList(),
 ) {
     /** Movies use the matched TMDB title (the file name may be "movie.mp4"). */
     val displayTitle: String get() = if (kind == "movie" && tmdbTitle != null) tmdbTitle else title
@@ -286,6 +288,7 @@ class Api(base: String, user: String?, password: String?) {
             tmdbYear = o.intOrNull("tmdb_year"),
             addedAt = o.optLong("added_at", 0L).takeIf { it > 0 },
             genres = o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
+            matches = o.optJSONArray("matches")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(),
         )
     }
 }

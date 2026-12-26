@@ -67,14 +67,19 @@ private sealed interface TabKind {
 fun MainScreen(app: AppModel, nav: Nav, mem: ScreenMemory) {
     val api = app.api ?: return
     val libs = load(app.refresh) { api.libraries() }
+    // The libraries seen last, while they load again (coming back from a movie): without
+    // them the tabs would be fewer for a moment, and the remembered one the wrong one.
+    @Suppress("UNCHECKED_CAST")
+    val libList = (libs as? Load.Ok)?.value?.also { mem.values["libs"] = it } ?: mem.values["libs"] as? List<Library>
     val tabs = buildList {
         add(TabKind.Home)
-        (libs as? Load.Ok)?.value?.forEach { add(TabKind.Lib(it)) }
+        libList?.forEach { add(TabKind.Lib(it)) }
         add(TabKind.Search)
         add(TabKind.Settings)
     }
     var tab by remember { mutableIntStateOf(mem.values["tab"] as? Int ?: 0) }
-    if (tab >= tabs.size) tab = 0
+    if (tab >= tabs.size && libs !is Load.Loading) tab = 0
+    if (tab >= tabs.size) return // the remembered tab is a library: wait for the list
     fun select(i: Int) {
         if (i == tab) return
         tab = i
@@ -330,12 +335,18 @@ private fun SearchContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
     val api = app.api ?: return
     val ctx = LocalContext.current
     var query by remember { mutableStateOf(mem.values["q"] as? String ?: "") }
-    var results by remember { mutableStateOf<Load<List<Media>>?>(null) }
+    // The last results are kept, so coming back from one shows them at once and the card
+    // you picked can take the focus again (else it falls on the tabs, which switches tab).
+    @Suppress("UNCHECKED_CAST")
+    var results by remember { mutableStateOf(mem.values["q:results"] as? Load<List<Media>>) }
     LaunchedEffect(query, app.refresh) {
         mem.values["q"] = query
-        if (query.isBlank()) { results = null; return@LaunchedEffect }
-        delay(350) // wait for typing to pause
-        results = try { Load.Ok(api.search(query.trim())) } catch (e: Exception) { Load.Failed(e.message ?: "Search failed") }
+        if (query.isBlank()) { results = null; mem.values.remove("q:results"); return@LaunchedEffect }
+        if (mem.values["q:for"] != query) delay(350) // wait for typing to pause
+        val r: Load<List<Media>> = try { Load.Ok(api.search(query.trim())) } catch (e: Exception) { Load.Failed(e.message ?: "Search failed") }
+        results = r
+        mem.values["q:results"] = r
+        mem.values["q:for"] = query
     }
     Column(Modifier.fillMaxSize()) {
         Field(
@@ -351,13 +362,44 @@ private fun SearchContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
             is Load.Failed -> Text(r.message, color = Pi.muted, modifier = Modifier.padding(SidePadding))
             is Load.Ok -> {
                 val items = r.value
+                // Best matches first within each section. An episode found by its show stands
+                // for the show, a track found by its album or artist for the album.
+                fun Media.hit(vararg fields: String) = (matches.ifEmpty { listOf("title") }).any { it in fields }
                 val sections = buildList {
-                    items.filter { it.kind == "movie" }.takeIf { it.isNotEmpty() }?.let { l ->
-                        add(Section("Movies", Shape.Poster, l.map { mediaTile(app, nav, ctx, it, Shape.Poster, "q") })) }
-                    items.filter { it.kind == "episode" || it.kind == "video" }.takeIf { it.isNotEmpty() }?.let { l ->
-                        add(Section("Episodes & videos", Shape.Wide, l.map { mediaTile(app, nav, ctx, it, Shape.Wide, "q") })) }
-                    items.filter { it.isAudio }.takeIf { it.isNotEmpty() }?.let { l ->
-                        add(Section("Music", Shape.Square, l.map { mediaTile(app, nav, ctx, it, Shape.Square, "q") })) }
+                    fun add(title: String, shape: Shape, tiles: List<Tile>) { if (tiles.isNotEmpty()) add(Section(title, shape, tiles)) }
+                    add("Movies", Shape.Poster, items.filter { it.kind == "movie" || (it.kind == "video" && it.show == null) }
+                        .map { mediaTile(app, nav, ctx, it, Shape.Poster, "q") })
+                    add("TV shows", Shape.Poster, items.filter { it.isEpisodeLike && it.hit("show") }
+                        .distinctBy { it.library to it.show }
+                        .map { m ->
+                            val show = m.show.orEmpty()
+                            Tile(
+                                key = "q:show:${m.library}/$show",
+                                title = m.tmdbTitle ?: show,
+                                subtitle = m.library,
+                                image = api.thumb(m.id, poster = true),
+                                placeholder = PLACEHOLDER["show"]!!,
+                                onClick = { nav.push(Screen.Show(m.library, show)) },
+                            )
+                        })
+                    add("Episodes", Shape.Wide, items.filter { it.isEpisodeLike && it.hit("title") }
+                        .map { mediaTile(app, nav, ctx, it, Shape.Wide, "q") })
+                    add("Albums", Shape.Square, items.filter { it.isAudio && it.hit("album", "artist") }
+                        .distinctBy { Triple(it.library, it.artist, it.album) }
+                        .map { m ->
+                            val artist = m.artist ?: "Unknown artist"
+                            val album = m.album ?: "Unknown album"
+                            Tile(
+                                key = "q:album:${m.library}/$artist/$album",
+                                title = album,
+                                subtitle = artist,
+                                image = api.thumb(m.id, poster = true),
+                                placeholder = PLACEHOLDER["album"]!!,
+                                onClick = { nav.push(Screen.Album(m.library, artist, album)) },
+                            )
+                        })
+                    add("Tracks", Shape.Square, items.filter { it.isAudio && it.hit("title") }
+                        .map { mediaTile(app, nav, ctx, it, Shape.Square, "q") })
                 }
                 if (sections.isEmpty()) {
                     Text("No matches.", color = Pi.muted, modifier = Modifier.padding(horizontal = SidePadding))
