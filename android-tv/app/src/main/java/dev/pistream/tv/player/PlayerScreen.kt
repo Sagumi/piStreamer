@@ -270,7 +270,7 @@ private fun AudioArt(m: Media, api: Api) {
             }
             Spacer(Modifier.height(20.dp))
             Text(m.title, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(m.artist, m.album).joinToString(" · "), color = Pi.muted)
+            Text(listOfNotNull(m.songArtist, m.album).joinToString(" · "), color = Pi.muted)
         }
     }
 }

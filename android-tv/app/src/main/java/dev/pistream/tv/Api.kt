@@ -21,7 +21,10 @@ data class Media(
     val episode: Int?,
     /** The last episode, for a file holding several ("S01E01-E02"). */
     val episodeEnd: Int? = null,
+    /** For a song: the album's artist (what albums are grouped by). */
     val artist: String?,
+    /** A song's own artist, when its tags give one (may differ from the album's). */
+    val trackArtist: String? = null,
     val album: String?,
     val track: Int?,
     val year: Int?,
@@ -48,6 +51,8 @@ data class Media(
     val showTitle: String? get() = if (show != null) tmdbTitle ?: show else null
     val displayYear: Int? get() = if (kind == "movie") tmdbYear ?: year else year
     val isAudio: Boolean get() = kind == "track"
+    /** Who sings this song: its own artist, else the album's. */
+    val songArtist: String? get() = trackArtist ?: artist
     val isEpisodeLike: Boolean get() = kind == "episode" || (kind == "video" && show != null)
 
     val epCode: String
@@ -59,7 +64,7 @@ data class Media(
     val subtitle: String
         get() = when (kind) {
             "episode" -> listOfNotNull(showTitle, epCode.ifEmpty { null }).joinToString(" · ")
-            "track" -> artist ?: ""
+            "track" -> songArtist ?: ""
             else -> displayYear?.toString() ?: ""
         }
 
@@ -273,6 +278,7 @@ class Api(base: String, user: String?, password: String?) {
             episode = o.intOrNull("episode"),
             episodeEnd = o.intOrNull("episode_end"),
             artist = o.stringOrNull("artist"),
+            trackArtist = o.stringOrNull("track_artist"),
             album = o.stringOrNull("album"),
             track = o.intOrNull("track"),
             year = o.intOrNull("year"),

@@ -147,6 +147,7 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
     }
     info!("scan finished in {:.1}s", started.elapsed().as_secs_f64());
     state.intros_requested.notify_one();
+    state.covers_requested.notify_one();
     Ok(())
 }
 
@@ -171,11 +172,11 @@ async fn assign_meta_keys(state: &AppState) -> Result<()> {
 }
 
 async fn probe_pending(state: &AppState) -> Result<()> {
-    let pending: Vec<(i64, String, String)> = state
+    let pending: Vec<(i64, String, String, String)> = state
         .db
         .call(|c| {
-            Ok(c.prepare("SELECT id, path, kind FROM media WHERE probed = 0")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            Ok(c.prepare("SELECT id, path, kind, library FROM media WHERE probed = 0")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?)
         })
         .await?;
@@ -183,7 +184,11 @@ async fn probe_pending(state: &AppState) -> Result<()> {
         return Ok(());
     }
     info!("probing {} new files", pending.len());
-    for (i, (id, path, kind)) in pending.into_iter().enumerate() {
+    for (i, (id, path, kind, library)) in pending.into_iter().enumerate() {
+        let folder_artist = state
+            .cfg
+            .library(&library)
+            .and_then(|l| naming::folder_artist(std::path::Path::new(&path), &l.path));
         let info = match probe::probe(&state.cfg.transcode.ffprobe, &path).await {
             Ok(i) => i,
             Err(e) => {
@@ -203,11 +208,14 @@ async fn probe_pending(state: &AppState) -> Result<()> {
                     let tag = |k: &str| info.tags.get(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                     let track: Option<i64> = tag("track")
                         .and_then(|t| t.split('/').next().and_then(|n| n.trim().parse().ok()));
+                    // The album's artist: its tag, else the Artist/Album folder it's filed in,
+                    // else the song's own artist (so a compilation's songs stay one album).
+                    let album_artist = tag("album_artist").or(folder_artist).or(tag("artist"));
                     c.execute(
                         "UPDATE media SET title=COALESCE(?2, title), \
                          artist=COALESCE(?3, artist), album=COALESCE(?4, album), \
-                         track=COALESCE(?5, track) WHERE id=?1",
-                        params![id, tag("title"), tag("album_artist").or(tag("artist")), tag("album"), track],
+                         track=COALESCE(?5, track), track_artist=?6 WHERE id=?1",
+                        params![id, tag("title"), album_artist, tag("album"), track, tag("artist")],
                     )?;
                 }
                 Ok(())

@@ -320,6 +320,10 @@ fun AlbumScreen(app: AppModel, mem: ScreenMemory, library: String, artist: Strin
                             colors = ListItemDefaults.colors(focusedContainerColor = Pi.panel2, focusedContentColor = Pi.text),
                             modifier = Modifier.remembered(mem, "t${t.id}"),
                             headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            // On a compilation: who sings each song.
+                            supportingContent = t.trackArtist?.takeIf { it != t.artist }?.let { a ->
+                                { Text(a, color = Pi.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            },
                         )
                     }
                 }

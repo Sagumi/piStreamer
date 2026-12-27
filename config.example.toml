@@ -42,6 +42,13 @@ language = "en-US"
 [intros]
 detect = true
 
+# Album covers for albums with no image of their own (no cover.jpg / folder.jpg next to
+# the tracks, no art inside the files): looked up once on MusicBrainz (Cover Art Archive),
+# then on Deezer if deezer = true. Needs tracks tagged with their album and artist.
+[covers]
+fetch = true
+deezer = true
+
 # One [[library]] block per folder. kind = "movies" | "shows" | "music" | "mixed"
 [[library]]
 name = "Movies"

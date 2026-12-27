@@ -93,6 +93,13 @@ fn dirs_within(path: &Path, root: &Path) -> Vec<String> {
     comps
 }
 
+/// The artist folder of a song filed as `Artist/Album/Track`: the album's artist,
+/// whatever each track's own artist tag says (compilations, "feat." tracks).
+pub fn folder_artist(path: &Path, root: &Path) -> Option<String> {
+    let dirs = dirs_within(path, root);
+    (dirs.len() >= 2).then(|| dirs[dirs.len() - 2].clone())
+}
+
 pub fn parse(path: &Path, root: &Path, lib_kind: LibraryKind) -> Parsed {
     let stem = path
         .file_stem()

@@ -1,8 +1,9 @@
-//! Artwork: sidecar images (poster.jpg, cover.jpg, ...) or a frame grabbed by ffmpeg.
+//! Artwork: sidecar images (poster.jpg, cover.jpg, ...), TMDB art, a frame grabbed by
+//! ffmpeg (or a song's embedded cover), or an album cover found online (covers.rs).
 
 use crate::api::ApiError;
 use crate::db::Media;
-use crate::{metadata, AppState};
+use crate::{covers, metadata, AppState};
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue};
@@ -27,16 +28,54 @@ pub struct ThumbQuery {
 
 const IMG_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
+/// The image files in a folder, by lowercase name ("Folder.JPG" is found as "folder.jpg").
+fn images_in(dir: &FsPath) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let ext = name.rsplit_once('.')?.1;
+            (IMG_EXTS.contains(&ext) && e.path().is_file()).then(|| (name, e.path()))
+        })
+        .collect();
+    found.sort(); // the same choice every time
+    found
+}
+
+/// The first of `names` (without extension, any case) that exists in `dir` as an image.
 fn first_existing(dir: &FsPath, names: &[String]) -> Option<PathBuf> {
-    for name in names {
-        for ext in IMG_EXTS {
-            let p = dir.join(format!("{name}.{ext}"));
-            if p.is_file() {
-                return Some(p);
-            }
-        }
+    let images = images_in(dir);
+    names.iter().find_map(|name| {
+        let name = name.to_lowercase();
+        IMG_EXTS.iter().find_map(|ext| {
+            let wanted = format!("{name}.{ext}");
+            images.iter().find(|(n, _)| *n == wanted).map(|(_, p)| p.clone())
+        })
+    })
+}
+
+/// An album's own image in its folder, any case: cover, folder, front, album or poster;
+/// then Windows Media Player's AlbumArt…Large / AlbumArtSmall; then the folder's only image.
+pub fn album_image(dir: &FsPath) -> Option<PathBuf> {
+    let names: Vec<String> = ["cover", "folder", "front", "album", "poster"].iter().map(|s| s.to_string()).collect();
+    if let Some(p) = first_existing(dir, &names) {
+        return Some(p);
     }
-    None
+    let images = images_in(dir);
+    let wmp = |small: bool| {
+        images.iter().find(|(n, _)| {
+            let stem = n.rsplit_once('.').map_or(n.as_str(), |s| s.0);
+            if small { stem == "albumartsmall" } else { stem.starts_with("albumart") && stem.ends_with("large") }
+        })
+    };
+    if let Some((_, p)) = wmp(false).or_else(|| wmp(true)) {
+        return Some(p.clone());
+    }
+    match images.as_slice() {
+        [(_, only)] => Some(only.clone()),
+        _ => None,
+    }
 }
 
 /// Landscape images next to a movie: `Movie-fanart.jpg`, `fanart.jpg`, `backdrop.jpg`…
@@ -55,7 +94,7 @@ fn sidecar(m: &Media, poster: bool) -> Option<PathBuf> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let generic = s(&["poster", "folder", "cover", "front"]);
     match m.kind.as_str() {
-        "track" => first_existing(dir, &generic),
+        "track" => album_image(dir),
         "episode" | "video" if poster => {
             // Show posters usually live in the show folder, one level above "Season N".
             first_existing(dir, &generic).or_else(|| first_existing(dir.parent()?, &generic))
@@ -95,15 +134,19 @@ pub async fn thumb(
     // 2. TMDB artwork: the movie poster, or the show poster for a show card.
     //    (Single episodes keep a frame from the episode itself.)
     // 3. A frame grabbed from the video / embedded cover art.
+    // 4. For a song: its album's cover found online.
     let wants_tmdb_poster = m.kind == "movie" || (q.poster && m.kind != "track");
     let mut file = sidecar(&m, q.poster);
     if file.is_none() && wants_tmdb_poster {
         file = metadata::image(&st, m.meta_key.clone(), metadata::Image::Poster).await;
     }
-    let file = match file {
-        Some(f) => f,
-        None => generate(&st, &m).await.ok_or(ApiError::NotFound)?,
-    };
+    if file.is_none() {
+        file = generate(&st, &m).await;
+    }
+    if file.is_none() && m.is_audio() {
+        file = covers::file(&st, &m).await;
+    }
+    let file = file.ok_or(ApiError::NotFound)?;
     serve_image(file, req).await
 }
 
@@ -194,7 +237,7 @@ async fn generate(st: &AppState, m: &Media) -> Option<PathBuf> {
     }
 }
 
-async fn has_cover_art(ffprobe: &str, path: &str) -> bool {
+pub async fn has_cover_art(ffprobe: &str, path: &str) -> bool {
     let out = Command::new(ffprobe)
         .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=index", "-of", "csv=p=0"])
         .arg(path)
@@ -202,4 +245,44 @@ async fn has_cover_art(ffprobe: &str, path: &str) -> bool {
         .output();
     matches!(tokio::time::timeout(Duration::from_secs(10), out).await,
              Ok(Ok(o)) if o.status.success() && !o.stdout.trim_ascii().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(files: &[&str]) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("pistream-art-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in files {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        dir
+    }
+
+    fn pick(files: &[&str]) -> Option<String> {
+        let dir = folder(files);
+        let got = album_image(&dir).map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        let _ = std::fs::remove_dir_all(&dir);
+        got
+    }
+
+    #[test]
+    fn finds_album_art_whatever_its_case_or_name() {
+        assert_eq!(pick(&["01 a.mp3", "Folder.jpg"]).as_deref(), Some("Folder.jpg"));
+        assert_eq!(pick(&["01 a.mp3", "COVER.JPG", "back.jpg"]).as_deref(), Some("COVER.JPG"));
+        assert_eq!(pick(&["01 a.mp3", "folder.jpg", "cover.png"]).as_deref(), Some("cover.png")); // cover first
+        assert_eq!(pick(&["01 a.flac", "album.jpg"]).as_deref(), Some("album.jpg"));
+        assert_eq!(
+            pick(&["a.wma", "AlbumArtSmall.jpg", "AlbumArt_{1234-ABCD}_Large.jpg", "AlbumArt_{1234-ABCD}_Small.jpg"]).as_deref(),
+            Some("AlbumArt_{1234-ABCD}_Large.jpg")
+        );
+        assert_eq!(pick(&["a.wma", "AlbumArtSmall.jpg", "x.png"]).as_deref(), Some("AlbumArtSmall.jpg"));
+        assert_eq!(pick(&["01 a.mp3", "Tiësto - Elements of Life.jpg"]).as_deref(), Some("Tiësto - Elements of Life.jpg"));
+        assert_eq!(pick(&["01 a.mp3", "scan1.jpg", "scan2.jpg"]), None); // which one? none
+        assert_eq!(pick(&["01 a.mp3", "notes.txt"]), None);
+    }
 }

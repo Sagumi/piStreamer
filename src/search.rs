@@ -94,7 +94,7 @@ pub fn rank(items: Vec<Media>, query: &str, limit: usize) -> Vec<Media> {
             let fields = [
                 ("title", typos(Some(&m.title)).into_iter().chain(tmdb.filter(|_| !episode_like)).min()),
                 ("show", typos(m.show.as_ref()).into_iter().chain(tmdb.filter(|_| episode_like)).min()),
-                ("artist", typos(m.artist.as_ref())),
+                ("artist", typos(m.artist.as_ref()).into_iter().chain(typos(m.track_artist.as_ref())).min()),
                 ("album", typos(m.album.as_ref())),
             ];
             let best = fields.iter().filter_map(|f| f.1).min()?;
@@ -204,6 +204,7 @@ mod tests {
             tmdb_year: None,
             genres: vec![],
             matches: vec![],
+            track_artist: None,
         }
     }
 

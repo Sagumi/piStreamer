@@ -270,6 +270,8 @@ const titleOf = m => m.kind === "movie" && m.tmdb_title || m.title;
 // Shows likewise: an episode's tmdb_title is its show's TMDB name; the folder name otherwise.
 const showOf = m => m.show && m.tmdb_title || m.show;
 const showName = (eps, folder) => showOf(eps.find(e => e.tmdb_title) || eps[0] || {show: folder});
+// A song's own artist (on a compilation, not the album's).
+const trackArtist = m => m.track_artist || m.artist;
 const yearOf = m => m.year || (m.kind === "movie" ? m.tmdb_year : null);
 /* ---------- player icons ---------- */
 // Same style as the skip arrows: 24-unit grid, currentColor, 1.9 strokes with round
@@ -332,7 +334,7 @@ function thumbEl(url, icon, progress, watched) {
 // wide: a 16:9 card (Continue watching) that asks the server for landscape art.
 // sub: replaces the usual line under the title (what the cards are sorted by).
 function mediaCard(m, wide = false, sub = null) {
-  sub = sub ?? (m.kind === "episode" ? `${showOf(m)} · ${epCode(m)}` : m.kind === "track" ? (m.artist || "") : (yearOf(m) || ""));
+  sub = sub ?? (m.kind === "episode" ? `${showOf(m)} · ${epCode(m)}` : m.kind === "track" ? (trackArtist(m) || "") : (yearOf(m) || ""));
   const prog = m.position && m.duration ? m.position / m.duration : 0;
   return `<div class="card" data-id="${m.id}">${thumbEl(`/api/media/${m.id}/thumb${wide === true ? "?wide=true" : ""}`, ICON[m.kind], prog, m.watched)}
     <div class="t">${esc(titleOf(m))}</div><div class="s">${esc(sub)}</div></div>`;
@@ -548,7 +550,7 @@ async function renderAlbum(lib, artist, album) {
       <div><h1 style="margin:0">${esc(album)}</h1><div class="muted">${esc(artist)} · ${tracks.length} tracks${total ? ` · ${human(total)}` : ""}</div>
       <p><button class="primary withicon" id="playall">${withPlay("Play album")}</button></p></div></div>
     <div class="list">${tracks.map((t, i) => `<div class="item" data-i="${i}" data-id="${t.id}"><span class="n">${t.track ?? i + 1}</span>
-      <div class="grow"><div>${esc(t.title)}</div></div><span class="d">${t.duration ? fmt(t.duration) : ""}</span></div>`).join("")}</div>`;
+      <div class="grow"><div>${esc(t.title)}</div>${t.track_artist && t.track_artist !== t.artist ? `<div class="d">${esc(t.track_artist)}</div>` : ""}</div><span class="d">${t.duration ? fmt(t.duration) : ""}</span></div>`).join("")}</div>`;
   $("#playall").onclick = () => audio.playQueue(tracks, 0);
   view.querySelectorAll(".item").forEach(i => i.onclick = () => audio.playQueue(tracks, +i.dataset.i));
   audio.highlight();
@@ -577,7 +579,7 @@ async function renderSearch(q) {
       const artist = m.artist || "Unknown artist", album = m.album || "Unknown album";
       return groupCard(`#/album/${enc(m.library)}/${enc(artist)}/${enc(album)}`, m.id, ICON.album, album, artist);
     }),
-    section("Tracks", tracks, "grid square", m => mediaCard(m, false, [m.artist, m.album].filter(Boolean).join(" · "))),
+    section("Tracks", tracks, "grid square", m => mediaCard(m, false, [trackArtist(m), m.album].filter(Boolean).join(" · "))),
   ].join("");
   view.innerHTML = `<h1>Results for “${esc(q)}”</h1>` + (html || `<div class="empty">No matches.</div>`);
   bindCards(view);
@@ -1109,12 +1111,12 @@ const audio = new (class extends Transport {
     art.onerror = () => { art.onerror = null; art.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"; };
     art.src = `/api/media/${m.id}/thumb?poster=true`;
     $(".t", audioBar).textContent = m.title;
-    $(".s", audioBar).textContent = [m.artist, m.album].filter(Boolean).join(" — ");
+    $(".s", audioBar).textContent = [trackArtist(m), m.album].filter(Boolean).join(" — ");
     audioBar.style.display = "flex"; document.body.classList.add("audio");
     this.load(m, autoMode(d), 0);
     this.highlight();
     if ("mediaSession" in navigator) {
-      navigator.mediaSession.metadata = new MediaMetadata({title: m.title, artist: m.artist || "", album: m.album || "",
+      navigator.mediaSession.metadata = new MediaMetadata({title: m.title, artist: trackArtist(m) || "", album: m.album || "",
         artwork: [{src: `/api/media/${m.id}/thumb?poster=true`}]});
       navigator.mediaSession.setActionHandler("nexttrack", () => this.go(1));
       navigator.mediaSession.setActionHandler("previoustrack", () => this.go(-1));

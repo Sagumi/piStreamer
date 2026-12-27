@@ -62,6 +62,15 @@ CREATE TABLE IF NOT EXISTS tv_season (
     PRIMARY KEY (tv_id, season)
 );
 
+-- Album covers found online (see covers.rs), by album (key: artist|album, simplified).
+-- file NULL: none found, or the album has art of its own (source 'own').
+CREATE TABLE IF NOT EXISTS album_cover (
+    key        TEXT PRIMARY KEY,
+    source     TEXT,                    -- musicbrainz | deezer | own | NULL
+    file       TEXT,                    -- under data_dir/meta/covers/
+    fetched_at INTEGER NOT NULL
+);
+
 -- Where an episode's intro is (see intro.rs). start NULL: looked, none found.
 CREATE TABLE IF NOT EXISTS intro (
     media_id    INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
@@ -139,11 +148,23 @@ impl Db {
                 }
             }
         }
+        // And a song's own artist, when the album's (`artist`) is another (compilations).
+        let has_track_artist = conn
+            .prepare("SELECT 1 FROM pragma_table_info('media') WHERE name = 'track_artist'")?
+            .exists([])?;
+        if !has_track_artist {
+            conn.execute_batch("ALTER TABLE media ADD COLUMN track_artist TEXT;")?;
+        }
         // Version 1: people gained photos; 2: TMDB person ids; 3: genres.
         // Fetch them all again (once, after the next scan).
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 3 {
             conn.execute_batch("UPDATE metadata SET people = NULL; PRAGMA user_version = 3;")?;
+        }
+        // Version 4: songs in Artist/Album folders belong to the folder's artist: read
+        // every song's tags again (once, at the next scan).
+        if version < 4 {
+            conn.execute_batch("UPDATE media SET probed = 0 WHERE kind = 'track'; PRAGMA user_version = 4;")?;
         }
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
@@ -186,7 +207,10 @@ pub struct Media {
     pub episode: Option<i64>,
     /// The last episode, for a file holding several ("S01E01-E02"); else null.
     pub episode_end: Option<i64>,
+    /// For a song: the album's artist (what albums are grouped by).
     pub artist: Option<String>,
+    /// A song's own artist, from its tags (may differ from the album's).
+    pub track_artist: Option<String>,
     pub album: Option<String>,
     pub track: Option<i64>,
     pub year: Option<i64>,
@@ -220,7 +244,7 @@ pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, \
               WHERE d.media_type = 'tv' AND e.tv_id = d.tmdb_id AND e.season = m.season \
               AND e.episode BETWEEN m.episode AND COALESCE(m.episode_end, m.episode)), m.title), m.show, m.season, \
     m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
-    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end";
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end, m.track_artist";
 pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id \
     LEFT JOIN metadata d ON d.key = m.meta_key AND d.tmdb_id IS NOT NULL";
 
@@ -242,6 +266,7 @@ impl Media {
             season: r.get(6)?,
             episode: r.get(7)?,
             episode_end: r.get(27)?,
+            track_artist: r.get(28)?,
             artist: r.get(8)?,
             album: r.get(9)?,
             track: r.get(10)?,

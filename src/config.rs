@@ -21,6 +21,8 @@ pub struct Config {
     pub metadata: Metadata,
     #[serde(default)]
     pub intros: Intros,
+    #[serde(default)]
+    pub covers: Covers,
     #[serde(default, rename = "library")]
     pub libraries: Vec<Library>,
 }
@@ -126,6 +128,31 @@ pub struct Intros {
 impl Default for Intros {
     fn default() -> Self {
         Self { detect: true }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Covers {
+    /// Find covers online (MusicBrainz, then Deezer) for albums with no image of their own.
+    pub fetch: bool,
+    /// Ask Deezer for albums MusicBrainz doesn't have a cover for.
+    pub deezer: bool,
+    // Overridable for tests / proxies.
+    pub musicbrainz_url: String,
+    pub coverart_url: String,
+    pub deezer_url: String,
+}
+
+impl Default for Covers {
+    fn default() -> Self {
+        Self {
+            fetch: true,
+            deezer: true,
+            musicbrainz_url: "https://musicbrainz.org".into(),
+            coverart_url: "https://coverartarchive.org".into(),
+            deezer_url: "https://api.deezer.com".into(),
+        }
     }
 }
 

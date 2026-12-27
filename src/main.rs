@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod db;
 mod hls;
+mod covers;
 mod intro;
 mod metadata;
 mod naming;
@@ -35,6 +36,9 @@ pub struct AppState {
     pub scan_requested: Notify,
     /// Wakes the intro detection after a scan.
     pub intros_requested: Notify,
+    /// Wakes the album cover lookup after a scan.
+    pub covers_requested: Notify,
+    pub covers: Option<covers::Covers>,
     pub hls: Arc<hls::HlsManager>,
     pub tmdb: Option<metadata::Tmdb>,
 }
@@ -84,6 +88,7 @@ async fn main() -> Result<()> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tmdb = metadata::Tmdb::new(&cfg.metadata)?;
+    let covers = covers::Covers::new(&cfg.covers)?;
     if tmdb.is_some() {
         info!("TMDB metadata enabled");
     }
@@ -96,6 +101,8 @@ async fn main() -> Result<()> {
         scanning: AtomicBool::new(false),
         scan_requested: Notify::new(),
         intros_requested: Notify::new(),
+        covers_requested: Notify::new(),
+        covers,
         hls: Arc::new(hls::HlsManager::new(cfg.data_dir.join("hls"))),
         ffmpeg_ok,
         ffprobe_ok,
@@ -129,6 +136,17 @@ async fn main() -> Result<()> {
             intro_state.intros_requested.notified().await;
             if let Err(e) = intro::analyze_pending(&intro_state).await {
                 warn!("intro detection failed: {e:#}");
+            }
+        }
+    });
+
+    // Album covers: in the background too, as MusicBrainz takes one request a second.
+    let covers_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            covers_state.covers_requested.notified().await;
+            if let Err(e) = covers::fetch_pending(&covers_state).await {
+                warn!("album covers: {e:#}");
             }
         }
     });
