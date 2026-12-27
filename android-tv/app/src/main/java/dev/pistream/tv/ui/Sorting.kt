@@ -44,6 +44,8 @@ import java.util.Date
 /** What a library's cards can be sorted by, and which way each goes first. */
 enum class SortBy(val descFirst: Boolean) {
     Title(false),
+    /** Albums only. */
+    Artist(false),
     Added(true),
     Year(true),
     Length(true),
@@ -61,6 +63,7 @@ data class SortOrder(val by: SortBy, val desc: Boolean) {
         return when (b) {
             SortBy.Title -> if (selected && desc) "Z–A" else "A–Z"
             SortBy.Unwatched -> if (selected && desc) "Watched first" else "Unwatched first"
+            SortBy.Artist -> if (selected && desc) "Artist name Z–A" else "Artist name"
             else -> {
                 val name = when (b) { SortBy.Added -> "Date added"; SortBy.Year -> "Year"; else -> "Length" }
                 if (selected) name + if (desc) " ↓" else " ↑" else name
@@ -85,6 +88,8 @@ class SortKeys(
     val year: Int?,
     val length: Double?,
     val watched: Boolean,
+    /** An album's artist (null for anything else). */
+    val artist: String? = null,
 )
 
 /** Sorted by [order]; cards missing the value go last either way, ties go A–Z. */
@@ -103,6 +108,17 @@ fun <T> List<T>.sortedFor(order: SortOrder, keys: (T) -> SortKeys): List<T> {
     }
     val primary = when (order.by) {
         SortBy.Title -> if (order.desc) byTitle.reversed() else byTitle
+        SortBy.Artist -> Comparator<SortKeys> { a, b ->
+            val x = a.artist
+            val y = b.artist
+            when {
+                x == null && y == null -> 0
+                x == null -> 1
+                y == null -> -1
+                order.desc -> String.CASE_INSENSITIVE_ORDER.compare(y, x)
+                else -> String.CASE_INSENSITIVE_ORDER.compare(x, y)
+            }
+        }
         SortBy.Added -> by { it.added }
         SortBy.Year -> by { it.year }
         SortBy.Length -> by { it.length }
@@ -119,16 +135,19 @@ fun SortOrder.subtitle(k: SortKeys): String? = when (by) {
     else -> null
 }
 
-/** A row of choices above a library's cards; [trailing] goes at its end (the genre filter). */
+/**
+ * A row of choices above a library's cards; [trailing] goes at its end (the genre filter).
+ * [albums]: the library has albums, so "Artist name" is offered.
+ */
 @Composable
-fun SortBar(order: SortOrder, mem: ScreenMemory, prefix: String, onChange: (SortOrder) -> Unit, trailing: @Composable () -> Unit = {}) {
+fun SortBar(order: SortOrder, mem: ScreenMemory, prefix: String, onChange: (SortOrder) -> Unit, albums: Boolean = false, trailing: @Composable () -> Unit = {}) {
     Row(
         Modifier.padding(start = SidePadding, end = SidePadding, top = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BarLabel("Sort")
-        SortBy.entries.forEach { b ->
+        SortBy.entries.filter { it != SortBy.Artist || albums }.forEach { b ->
             Choice(order.label(b), b == order.by, Modifier.remembered(mem, "$prefix:sort:${b.name}")) { onChange(order.press(b)) }
         }
         trailing()

@@ -284,6 +284,7 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
                         year = tracks.mapNotNull { it.year }.maxOrNull(),
                         length = tracks.sumOf { it.duration ?: 0.0 }.takeIf { it > 0 },
                         watched = tracks.all { it.watched },
+                        artist = k.first,
                     )
                     Triple(k, tracks, keys)
                 }.sortedFor(order) { it.third }
@@ -310,6 +311,7 @@ private fun LibraryContent(app: AppModel, nav: Nav, mem: ScreenMemory, lib: Libr
         Column(Modifier.fillMaxSize()) {
             if (all.isNotEmpty()) SortBar(
                 order, mem, prefix,
+                albums = all.any { it.isAudio },
                 onChange = {
                     order = it
                     resorted = true

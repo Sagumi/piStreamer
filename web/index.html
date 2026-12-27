@@ -374,7 +374,8 @@ const byName = (a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivi
 /* ---------- sorting ---------- */
 // Same choices as the TV app, kept per library. Each starts its usual way (newest, longest,
 // unwatched first); pressing the selected one again reverses it.
-const SORTS = {title: false, added: true, year: true, length: true, unwatched: false}; // true: descending first
+// true: descending first. "artist" is for albums only (shown on the Albums tab).
+const SORTS = {title: false, artist: false, added: true, year: true, length: true, unwatched: false};
 function sortOf(lib) {
   const [by, dir] = (localStorage[`sort:${lib}`] || "").split(":");
   return by in SORTS ? {by, desc: dir === "desc"} : {by: "title", desc: false};
@@ -383,16 +384,18 @@ function sortLabel(o, by) {
   const on = o.by === by;
   if (by === "title") return on && o.desc ? "Z–A" : "A–Z";
   if (by === "unwatched") return on && o.desc ? "Watched first" : "Unwatched first";
+  if (by === "artist") return on && o.desc ? "Artist name Z–A" : "Artist name";
   const name = {added: "Date added", year: "Year", length: "Length"}[by];
   return on ? `${name} ${o.desc ? "↓" : "↑"}` : name;
 }
-// keys(x) -> {title, added, year, length, watched}. Missing values go last either way; ties go A–Z.
+// keys(x) -> {title, artist, added, year, length, watched}. Missing values go last either way; ties go A–Z.
 function sortList(list, o, keys) {
   const val = {added: k => k.added, year: k => k.year, length: k => k.length, unwatched: k => k.watched ? 1 : 0}[o.by];
   const dir = o.desc ? -1 : 1;
   return list.map(x => [x, keys(x)]).sort(([, a], [, b]) => {
     let c = 0;
     if (o.by === "title") c = dir * byName(a.title, b.title);
+    else if (o.by === "artist") c = !a.artist ? (b.artist ? 1 : 0) : !b.artist ? -1 : dir * byName(a.artist, b.artist);
     else {
       const x = val(a), y = val(b);
       c = x == null ? (y == null ? 0 : 1) : y == null ? -1 : dir * (x - y);
@@ -472,7 +475,7 @@ async function renderLibrary(name, tab) {
 
   let html = `<h1>${esc(name)}</h1>`;
   if (sections.length > 1) html += `<div class="tabs">${sections.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${l}</button>`).join("")}</div>`;
-  html += `<div class="tabs sort"><span class="label">Sort</span>${Object.keys(SORTS).map(by =>
+  html += `<div class="tabs sort"><span class="label">Sort</span>${Object.keys(SORTS).filter(by => by !== "artist" || tab === "albums").map(by =>
     `<button data-sort="${by}" class="${by === order.by ? "on" : ""}">${sortLabel(order, by)}</button>`).join("")}${genres.length ? genreDropdown(genres, picked) : ""}</div>`;
   const L = enc(name);
   if (tab === "movies") html += `<div class="grid">${movies.map(m => mediaCard(m, false, sortSub(order, mediaKeys(m)))).join("")}</div>`;
@@ -488,7 +491,7 @@ async function renderLibrary(name, tab) {
   }
   if (tab === "albums") {
     // Ties sort by album, then artist.
-    const list = sortList([...albums.entries()], order, ([k, tracks]) => { const [artist, album] = k.split("\u0000"); return groupKeys(`${album} ${artist}`, tracks, true); });
+    const list = sortList([...albums.entries()], order, ([k, tracks]) => { const [artist, album] = k.split("\u0000"); return {...groupKeys(`${album} ${artist}`, tracks, true), artist}; });
     html += `<div class="grid square">${list.map(([k, tracks]) => {
       const [artist, album] = k.split("\u0000");
       const extra = sortSub(order, groupKeys(album, tracks, true));
