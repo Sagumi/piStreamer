@@ -39,6 +39,60 @@ static SEASON_DIR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^((season|series|saison|staffel|s)[\s._\-]*\d+|specials)$").unwrap()
 });
 
+/// A folder holding one disc of an album: "CD1", "Disc 2", "Disk 02 - Bonus", "Part 1", "Vol 2".
+/// (Songs only: movies and shows never look at these.)
+static DISC_DIR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:cd|dis[ck]|part|pt\.?|vol(?:ume)?\.?)[\s._\-]*(\d{1,2})\b").unwrap()
+});
+/// An album title ending with which part it is: "X (Disc 1)", "X [CD 2]", "X - Part 2",
+/// "X, Pt. II", "X (Disc 1 of 2)", "X Vol. 2", "X Volume 1". (Songs' albums only.)
+static ALBUM_PART: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?P<base>.*?\S)(?:\s*[(\[]\s*|[\s,:\-–—]+[(\[]?\s*)(?P<label>(?:cd|dis[ck]|part|pt\.?|vol(?:ume)?\.?)\s*(?P<n>\d{1,2}|[ivx]{1,4}))(?:\s*(?:of|/)\s*\d{1,2})?\s*[)\]]?$",
+    )
+    .unwrap()
+});
+
+/// The disc a folder named like "CD1" or "Disc 2" holds.
+pub fn disc_dir(name: &str) -> Option<i64> {
+    DISC_DIR.captures(name.trim())?[1].parse().ok()
+}
+
+fn roman(s: &str) -> Option<i64> {
+    let digit = |c| match c {
+        'i' => Some(1),
+        'v' => Some(5),
+        'x' => Some(10),
+        _ => None,
+    };
+    let v: Vec<i64> = s.to_lowercase().chars().map(digit).collect::<Option<_>>()?;
+    let mut total = 0;
+    for (i, &d) in v.iter().enumerate() {
+        if v.get(i + 1).is_some_and(|&next| next > d) { total -= d } else { total += d }
+    }
+    (total > 0).then_some(total)
+}
+
+/// An album title that names one of its parts: (the album's title, the part, how it's named).
+/// "Elements of Life (Disc 2)" → ("Elements of Life", 2, "Disc 2").
+pub fn album_part(title: &str) -> Option<(String, i64, String)> {
+    let c = ALBUM_PART.captures(title.trim())?;
+    let n = &c["n"];
+    let n = n.parse().ok().or_else(|| roman(n))?;
+    let base = c["base"].trim_end_matches([' ', ',', ':', '-', '–', '—']).trim();
+    (!base.is_empty() && n > 0).then(|| (base.to_string(), n, c["label"].trim().to_string()))
+}
+
+/// The folders of a song, without a "CD1"-like folder below its album's.
+fn album_dirs(path: &Path, root: &Path) -> (Vec<String>, Option<i64>) {
+    let mut dirs = dirs_within(path, root);
+    let disc = if dirs.len() >= 2 { dirs.last().and_then(|d| disc_dir(d)) } else { None };
+    if disc.is_some() {
+        dirs.pop();
+    }
+    (dirs, disc)
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Parsed {
     pub kind: &'static str,
@@ -51,6 +105,8 @@ pub struct Parsed {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub track: Option<i64>,
+    /// Which disc of its album a song is on, from a "CD1"-like folder.
+    pub disc: Option<i64>,
     pub year: Option<i64>,
 }
 
@@ -96,7 +152,7 @@ fn dirs_within(path: &Path, root: &Path) -> Vec<String> {
 /// The artist folder of a song filed as `Artist/Album/Track`: the album's artist,
 /// whatever each track's own artist tag says (compilations, "feat." tracks).
 pub fn folder_artist(path: &Path, root: &Path) -> Option<String> {
-    let dirs = dirs_within(path, root);
+    let (dirs, _) = album_dirs(path, root);
     (dirs.len() >= 2).then(|| dirs[dirs.len() - 2].clone())
 }
 
@@ -109,7 +165,7 @@ pub fn parse(path: &Path, root: &Path, lib_kind: LibraryKind) -> Parsed {
     let audio = extension(path).is_some_and(|e| is_audio_ext(&e));
 
     match lib_kind {
-        LibraryKind::Music => parse_track(&stem, &dirs),
+        LibraryKind::Music => parse_track(&stem, path, root),
         LibraryKind::Movies => parse_movie(&stem),
         LibraryKind::Shows => parse_episode(&stem, &dirs, true).unwrap_or_else(|| {
             let mut p = parse_movie(&stem);
@@ -119,7 +175,7 @@ pub fn parse(path: &Path, root: &Path, lib_kind: LibraryKind) -> Parsed {
         }),
         LibraryKind::Mixed => {
             if audio {
-                parse_track(&stem, &dirs)
+                parse_track(&stem, path, root)
             } else {
                 parse_episode(&stem, &dirs, false).unwrap_or_else(|| parse_movie(&stem))
             }
@@ -194,7 +250,9 @@ fn parse_movie(stem: &str) -> Parsed {
     }
 }
 
-fn parse_track(stem: &str, dirs: &[String]) -> Parsed {
+fn parse_track(stem: &str, path: &Path, root: &Path) -> Parsed {
+    // Artist/Album/CD1/01 Song: the album is the folder above "CD1".
+    let (dirs, disc) = album_dirs(path, root);
     let (track, title) = match TRACK_NO.captures(stem) {
         Some(c) => (c[1].parse().ok(), c[2].to_string()),
         None => (None, stem.to_string()),
@@ -214,6 +272,7 @@ fn parse_track(stem: &str, dirs: &[String]) -> Parsed {
         artist,
         album: dirs.last().cloned(),
         track,
+        disc,
         ..Default::default()
     }
 }
@@ -242,6 +301,45 @@ mod tests {
 
     fn p(path: &str, kind: LibraryKind) -> Parsed {
         parse(Path::new(path), Path::new("/lib"), kind)
+    }
+
+    #[test]
+    fn album_parts_and_disc_folders() {
+        let part = |t: &str| album_part(t).map(|(b, n, l)| (b, n, l));
+        let some = |b: &str, n, l: &str| Some((b.to_string(), n, l.to_string()));
+        assert_eq!(part("Elements of Life (Disc 1)"), some("Elements of Life", 1, "Disc 1"));
+        assert_eq!(part("Elements of Life [CD 2]"), some("Elements of Life", 2, "CD 2"));
+        assert_eq!(part("The Wall - Part 2"), some("The Wall", 2, "Part 2"));
+        assert_eq!(part("The Wall, Pt. II"), some("The Wall", 2, "Pt. II"));
+        assert_eq!(part("Mellon Collie (Disc 1 of 2)"), some("Mellon Collie", 1, "Disc 1"));
+        assert_eq!(part("Hits: CD1"), some("Hits", 1, "CD1"));
+        assert_eq!(part("Live (disk 3)"), some("Live", 3, "disk 3"));
+        // Not parts:
+        assert_eq!(part("Discovery"), None);
+        assert_eq!(part("Kill Bill Vol. 2"), some("Kill Bill", 2, "Vol. 2"));
+        assert_eq!(part("Kill Bill, Vol.1"), some("Kill Bill", 1, "Vol.1"));
+        assert_eq!(part("Hits Volume III"), some("Hits", 3, "Volume III"));
+        assert_eq!(part("Hits Vol1"), some("Hits", 1, "Vol1"));
+        assert_eq!(part("Volcano 2"), None);
+        assert_eq!(part("Revolver 2"), None);
+        assert_eq!(part("Party 2"), None);
+        assert_eq!(part("Smart CD"), None);
+        assert_eq!(part("Part 1"), None); // nothing before it
+
+        assert_eq!(disc_dir("CD1"), Some(1));
+        assert_eq!(disc_dir("Disc 02 - Bonus"), Some(2));
+        assert_eq!(disc_dir("disk_3"), Some(3));
+        assert_eq!(disc_dir("Discovery"), None);
+        assert_eq!(disc_dir("Vol. 2"), Some(2));
+        assert_eq!(disc_dir("Volcano 2"), None);
+        assert_eq!(disc_dir("CD Singles"), None);
+
+        let t = p("/lib/Pink Floyd/The Wall/CD2/03 Hey You.flac", LibraryKind::Music);
+        assert_eq!((t.artist.as_deref(), t.album.as_deref(), t.disc, t.track), (Some("Pink Floyd"), Some("The Wall"), Some(2), Some(3)));
+        assert_eq!(folder_artist(Path::new("/lib/Pink Floyd/The Wall/CD2/03 Hey You.flac"), Path::new("/lib")).as_deref(), Some("Pink Floyd"));
+        // "CD1" right under the library: an album named CD1.
+        let t = p("/lib/CD1/01 x.mp3", LibraryKind::Music);
+        assert_eq!((t.album.as_deref(), t.disc), (Some("CD1"), None));
     }
 
     #[test]

@@ -48,6 +48,9 @@ detect = true
 [covers]
 fetch = true
 deezer = true
+# MusicBrainz asks each client for a way to reach its owner, and may answer HTTP 503 to
+# clients without one. Only sent to MusicBrainz, Cover Art Archive and Deezer.
+# contact = "you@example.com"
 
 # One [[library]] block per folder. kind = "movies" | "shows" | "music" | "mixed"
 [[library]]

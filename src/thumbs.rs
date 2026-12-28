@@ -55,6 +55,16 @@ fn first_existing(dir: &FsPath, names: &[String]) -> Option<PathBuf> {
     })
 }
 
+/// The image of a song's album: in its folder, or for a song in a CD1-like folder, the
+/// album's folder above it.
+pub fn song_album_image(song: &FsPath) -> Option<PathBuf> {
+    let dir = song.parent()?;
+    album_image(dir).or_else(|| {
+        let name = dir.file_name()?.to_string_lossy();
+        crate::naming::disc_dir(&name).and_then(|_| album_image(dir.parent()?))
+    })
+}
+
 /// An album's own image in its folder, any case: cover, folder, front, album or poster;
 /// then Windows Media Player's AlbumArt…Large / AlbumArtSmall; then the folder's only image.
 pub fn album_image(dir: &FsPath) -> Option<PathBuf> {
@@ -94,7 +104,7 @@ fn sidecar(m: &Media, poster: bool) -> Option<PathBuf> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let generic = s(&["poster", "folder", "cover", "front"]);
     match m.kind.as_str() {
-        "track" => album_image(dir),
+        "track" => song_album_image(path),
         "episode" | "video" if poster => {
             // Show posters usually live in the show folder, one level above "Season N".
             first_existing(dir, &generic).or_else(|| first_existing(dir.parent()?, &generic))

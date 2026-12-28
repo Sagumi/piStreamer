@@ -11,7 +11,7 @@ use crate::config;
 use crate::db::{now, Media};
 use crate::search::fold;
 use crate::AppState;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -22,6 +22,36 @@ use tracing::{info, warn};
 const RETRY_SECS: i64 = 30 * 24 * 3600;
 /// MusicBrainz's limit is one request a second per client.
 const MUSICBRAINZ_GAP: Duration = Duration::from_millis(1100);
+/// How long to wait before asking MusicBrainz again after an HTTP 503 ("slow down").
+const MUSICBRAINZ_BUSY_WAIT: Duration = Duration::from_secs(5);
+
+/// A service answered with an error status.
+#[derive(Debug)]
+struct HttpStatus {
+    url: String,
+    code: u16,
+}
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} answered HTTP {}", self.url, self.code)?;
+        if self.code == 503 {
+            write!(f, " (too many requests or busy; setting [covers] contact may help)")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+/// What one album's lookup came to.
+enum Found {
+    Cover(&'static str),
+    /// Looked up everywhere: there is none.
+    Nothing,
+    /// Not found, but MusicBrainz couldn't be asked: try again after the next scan.
+    Unsure,
+}
 
 pub struct Covers {
     client: reqwest::Client,
@@ -123,10 +153,11 @@ impl Covers {
         if !cfg.fetch {
             return Ok(None);
         }
+        // MusicBrainz asks every client to name itself and give a way to reach its owner.
+        let contact = cfg.contact.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("self-hosted media server");
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
-            // MusicBrainz asks every client to name itself.
-            .user_agent(concat!("PiStream/", env!("CARGO_PKG_VERSION"), " ( self-hosted media server )"))
+            .user_agent(format!("PiStream/{} ( {contact} )", env!("CARGO_PKG_VERSION")))
             .build()?;
         let url = |s: &str| s.trim_end_matches('/').to_string();
         Ok(Some(Self {
@@ -141,7 +172,7 @@ impl Covers {
         let res = self.client.get(url).query(query).send().await.context("request failed")?;
         match res.status().as_u16() {
             200 => Ok(res.json().await.context("unexpected answer")?),
-            code => bail!("{url} answered HTTP {code}"),
+            code => Err(HttpStatus { url: url.to_string(), code }.into()),
         }
     }
 
@@ -152,7 +183,15 @@ impl Covers {
             q += &format!(" AND artist:{}", quoted(artist));
         }
         let url = format!("{}/ws/2/release-group/", self.musicbrainz);
-        let found: MbSearch = self.json(&url, &[("query", q), ("fmt", "json".into()), ("limit", "10".into())]).await?;
+        let query = [("query", q), ("fmt", "json".into()), ("limit", "10".into())];
+        // Busy (503): wait a little and ask once more.
+        let found: MbSearch = match self.json(&url, &query).await {
+            Err(e) if e.downcast_ref::<HttpStatus>().is_some_and(|s| s.code == 503) => {
+                tokio::time::sleep(MUSICBRAINZ_BUSY_WAIT).await;
+                self.json(&url, &query).await?
+            }
+            r => r?,
+        };
         Ok(best_release_group(found.release_groups, artist, album))
     }
 
@@ -190,29 +229,45 @@ impl Covers {
         Ok(true)
     }
 
-    /// Finds and downloads one album's cover: its source ("musicbrainz" or "deezer"), or `None`.
-    async fn find(&self, artist: &str, album: &str, dest: &Path) -> Result<Option<&'static str>> {
-        let group = self.musicbrainz(artist, album).await?;
-        tokio::time::sleep(MUSICBRAINZ_GAP).await;
-        if let Some(id) = group {
-            if self.image(&format!("{}/release-group/{id}/front-500", self.coverart), dest).await? {
-                return Ok(Some("musicbrainz"));
+    /// Finds and downloads one album's cover. When MusicBrainz or the Cover Art Archive
+    /// fails, `musicbrainz_up` turns false (left alone until the next scan) and Deezer
+    /// carries on alone; a Deezer failure is an error (stop, try again after the next scan).
+    async fn find(&self, artist: &str, album: &str, dest: &Path, musicbrainz_up: &mut bool) -> Result<Found> {
+        let mut sure = *musicbrainz_up;
+        if *musicbrainz_up {
+            let group = self.musicbrainz(artist, album).await;
+            tokio::time::sleep(MUSICBRAINZ_GAP).await;
+            match group {
+                Ok(Some(id)) => match self.image(&format!("{}/release-group/{id}/front-500", self.coverart), dest).await {
+                    Ok(true) => return Ok(Found::Cover("musicbrainz")),
+                    Ok(false) => {}
+                    Err(e) => {
+                        warn!("Cover Art Archive failed for {album:?}, trying Deezer: {e:#}");
+                        sure = false;
+                    }
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    warn!("MusicBrainz failed, using {} until the next scan: {e:#}", if self.deezer.is_some() { "Deezer only" } else { "nothing" });
+                    *musicbrainz_up = false;
+                    sure = false;
+                }
             }
         }
         if let Some(base) = &self.deezer {
             if let Some(url) = self.deezer(base, artist, album).await? {
                 if self.image(&url, dest).await? {
-                    return Ok(Some("deezer"));
+                    return Ok(Found::Cover("deezer"));
                 }
             }
         }
-        Ok(None)
+        Ok(if sure { Found::Nothing } else { Found::Unsure })
     }
 }
 
 /// An image of its own next to the album's tracks (the same one the cards show).
 fn has_image_file(track: &Path) -> bool {
-    track.parent().and_then(crate::thumbs::album_image).is_some()
+    crate::thumbs::song_album_image(track).is_some()
 }
 
 fn file_name(key: &str) -> String {
@@ -263,9 +318,13 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
     if todo.is_empty() {
         return Ok(());
     }
-    let (mut found, mut own, mut missing) = (0, 0, 0);
+    let (mut found, mut own, mut missing, mut later) = (0, 0, 0, 0);
+    let mut musicbrainz_up = true;
     info!("looking up covers for {} albums", todo.len());
     for (k, artist, album, path) in todo {
+        if !musicbrainz_up && covers.deezer.is_none() {
+            break; // nowhere left to ask
+        }
         // Albums with art of their own don't need one (it wins anyway); check again in 30 days.
         let own_art = has_image_file(Path::new(&path))
             || (st.ffprobe_ok && crate::thumbs::has_cover_art(&st.cfg.transcode.ffprobe, &path).await);
@@ -274,14 +333,18 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
             (Some("own"), None)
         } else {
             let name = file_name(&k);
-            match covers.find(artist.as_deref().unwrap_or(""), &album, &covers_dir(st).join(&name)).await {
-                Ok(Some(source)) => {
+            match covers.find(artist.as_deref().unwrap_or(""), &album, &covers_dir(st).join(&name), &mut musicbrainz_up).await {
+                Ok(Found::Cover(source)) => {
                     found += 1;
                     (Some(source), Some(name))
                 }
-                Ok(None) => {
+                Ok(Found::Nothing) => {
                     missing += 1;
                     (None, None)
+                }
+                Ok(Found::Unsure) => {
+                    later += 1;
+                    continue; // not saved: looked up again after the next scan
                 }
                 Err(e) => {
                     warn!("cover lookup for {album:?} failed, will retry after the next scan: {e:#}");
@@ -299,7 +362,7 @@ pub async fn fetch_pending(st: &AppState) -> Result<()> {
             })
             .await?;
     }
-    info!("covers: {found} found, {missing} not found, {own} with their own art");
+    info!("covers: {found} found, {missing} not found, {own} with their own art, {later} to try again after the next scan");
     Ok(())
 }
 

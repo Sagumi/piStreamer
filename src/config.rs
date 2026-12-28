@@ -138,6 +138,9 @@ pub struct Covers {
     pub fetch: bool,
     /// Ask Deezer for albums MusicBrainz doesn't have a cover for.
     pub deezer: bool,
+    /// An email or web address MusicBrainz can reach you at (it asks every client for one,
+    /// and may refuse clients that don't give it). Sent in the User-Agent only.
+    pub contact: Option<String>,
     // Overridable for tests / proxies.
     pub musicbrainz_url: String,
     pub coverart_url: String,
@@ -149,6 +152,7 @@ impl Default for Covers {
         Self {
             fetch: true,
             deezer: true,
+            contact: None,
             musicbrainz_url: "https://musicbrainz.org".into(),
             coverart_url: "https://coverartarchive.org".into(),
             deezer_url: "https://api.deezer.com".into(),

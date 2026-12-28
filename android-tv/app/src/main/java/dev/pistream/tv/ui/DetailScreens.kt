@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -289,7 +290,7 @@ fun AlbumScreen(app: AppModel, mem: ScreenMemory, library: String, artist: Strin
     val state = load(app.refresh, library, artist, album) {
         app.library(library)
             .filter { it.isAudio && (it.artist ?: "Unknown artist") == artist && (it.album ?: "Unknown album") == album }
-            .sortedWith(compareBy<Media>({ it.track ?: Int.MAX_VALUE }, { it.title.lowercase() }))
+            .sortedWith(compareBy<Media>({ it.disc ?: 0 }, { it.track ?: Int.MAX_VALUE }, { it.title.lowercase() }))
     }
     Loaded(state, onRetry = { app.refresh++ }) { tracks ->
         if (tracks.isEmpty()) {
@@ -297,13 +298,15 @@ fun AlbumScreen(app: AppModel, mem: ScreenMemory, library: String, artist: Strin
             return@Loaded
         }
         val ids = tracks.map { it.id }
+        // An album in several parts: a heading per disc, like a show's seasons.
+        val discs = tracks.withIndex().groupBy { it.value.disc ?: 0 }
         Row(Modifier.fillMaxSize().padding(horizontal = 56.dp, vertical = 40.dp)) {
             Poster(api.thumb(tracks.first().id, poster = true), 1f, "💿", 280.dp)
             Spacer(Modifier.width(44.dp))
             Column(Modifier.weight(1f)) {
                 Text(album, style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val total = tracks.sumOf { it.duration ?: 0.0 }
-                Text(listOfNotNull(artist, "${tracks.size} tracks", runtime(total)).joinToString("  ·  "),
+                Text(listOfNotNull(artist, if (discs.size > 1) "${discs.size} discs" else null, "${tracks.size} tracks", runtime(total)).joinToString("  ·  "),
                     color = Pi.muted, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
                 Spacer(Modifier.height(20.dp))
                 Box(Modifier.focusRequester(mem.fallback)) {
@@ -311,7 +314,13 @@ fun AlbumScreen(app: AppModel, mem: ScreenMemory, library: String, artist: Strin
                 }
                 Spacer(Modifier.height(16.dp))
                 LazyColumn(state = mem.list("tracks"), contentPadding = PaddingValues(bottom = 24.dp)) {
-                    itemsIndexed(tracks, key = { _, t -> t.id }) { i, t ->
+                    discs.forEach { (disc, rows) ->
+                    if (discs.size > 1) item("disc$disc") {
+                        val first = rows.first().value
+                        Text(first.discName ?: if (disc > 0) "Disc $disc" else "Other", style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp))
+                    }
+                    items(rows, key = { it.value.id }) { (i, t) ->
                         ListItem(
                             selected = false,
                             onClick = { app.play(ctx, ids, i, 0.0) },
@@ -325,6 +334,7 @@ fun AlbumScreen(app: AppModel, mem: ScreenMemory, library: String, artist: Strin
                                 { Text(a, color = Pi.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             },
                         )
+                    }
                     }
                 }
             }

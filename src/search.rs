@@ -205,6 +205,8 @@ mod tests {
             genres: vec![],
             matches: vec![],
             track_artist: None,
+            disc: None,
+            disc_name: None,
         }
     }
 

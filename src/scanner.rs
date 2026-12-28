@@ -106,20 +106,22 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
                             tx.execute(
                                 "UPDATE media SET kind=?2, title=?3, show=?4, season=?5, episode=?6, \
                                  artist=?7, album=?8, track=?9, year=?10, size=?11, mtime=?12, \
-                                 container=?13, probed=0, meta_key=NULL, episode_end=?14 WHERE id=?1",
+                                 container=?13, probed=0, meta_key=NULL, episode_end=?14, \
+                                 album_full=?8, disc_no=?15, disc=?15, disc_name=NULL WHERE id=?1",
                                 params![id, p.kind, p.title, p.show, p.season, p.episode, p.artist,
-                                        p.album, p.track, p.year, f.size, f.mtime, ext, p.episode_end],
+                                        p.album, p.track, p.year, f.size, f.mtime, ext, p.episode_end, p.disc],
                             )?;
                             updated += 1;
                         }
                         None => {
                             tx.execute(
                                 "INSERT INTO media (library, kind, path, title, show, season, episode, \
-                                 artist, album, track, year, size, mtime, container, added_at, episode_end) \
-                                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                                 artist, album, track, year, size, mtime, container, added_at, episode_end, \
+                                 album_full, disc_no, disc) \
+                                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?9,?17,?17)",
                                 params![lib.name, p.kind, path_str, p.title, p.show, p.season,
                                         p.episode, p.artist, p.album, p.track, p.year, f.size,
-                                        f.mtime, ext, now(), p.episode_end],
+                                        f.mtime, ext, now(), p.episode_end, p.disc],
                             )?;
                             added += 1;
                         }
@@ -142,6 +144,7 @@ pub async fn scan(state: Arc<AppState>) -> Result<()> {
     if state.ffprobe_ok {
         probe_pending(&state).await?;
     }
+    merge_parts(&state).await?;
     if let Err(e) = crate::metadata::fetch_pending(&state).await {
         warn!("metadata: {e:#}");
     }
@@ -206,16 +209,18 @@ async fn probe_pending(state: &AppState) -> Result<()> {
                 )?;
                 if kind == "track" {
                     let tag = |k: &str| info.tags.get(k).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                    let track: Option<i64> = tag("track")
-                        .and_then(|t| t.split('/').next().and_then(|n| n.trim().parse().ok()));
+                    // "3" or "3/12"
+                    let number = |k: &str| -> Option<i64> { tag(k).and_then(|t| t.split('/').next().and_then(|n| n.trim().parse().ok())) };
+                    let track = number("track");
+                    let disc = number("disc").filter(|&d| d > 0);
                     // The album's artist: its tag, else the Artist/Album folder it's filed in,
                     // else the song's own artist (so a compilation's songs stay one album).
                     let album_artist = tag("album_artist").or(folder_artist).or(tag("artist"));
                     c.execute(
                         "UPDATE media SET title=COALESCE(?2, title), \
-                         artist=COALESCE(?3, artist), album=COALESCE(?4, album), \
-                         track=COALESCE(?5, track), track_artist=?6 WHERE id=?1",
-                        params![id, tag("title"), album_artist, tag("album"), track, tag("artist")],
+                         artist=COALESCE(?3, artist), album_full=COALESCE(?4, album_full), \
+                         track=COALESCE(?5, track), track_artist=?6, disc_no=COALESCE(?7, disc_no) WHERE id=?1",
+                        params![id, tag("title"), album_artist, tag("album"), track, tag("artist"), disc],
                     )?;
                 }
                 Ok(())
@@ -224,6 +229,58 @@ async fn probe_pending(state: &AppState) -> Result<()> {
         if (i + 1) % 50 == 0 {
             info!("probed {} files", i + 1);
         }
+    }
+    Ok(())
+}
+
+/// One album in several parts, shown as one: "X (Disc 1)" and "X (Disc 2)" by the same artist
+/// become album "X" with discs 1 and 2 ("Disc 1", "Disc 2" on the album's page). A single
+/// "X (Part 2)" with no other part keeps its whole title. Albums whose parts are CD1/CD2
+/// folders or disc tags already share a title: they keep that disc number.
+async fn merge_parts(state: &AppState) -> Result<()> {
+    type Row = (i64, String, Option<String>, Option<String>, Option<i64>, Option<String>, Option<i64>, Option<String>);
+    let changed = state
+        .db
+        .call(|c| {
+            let rows: Vec<Row> = c
+                .prepare("SELECT id, library, artist, album_full, disc_no, album, disc, disc_name FROM media WHERE kind = 'track'")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let key = |lib: &str, artist: &Option<String>, title: &str| {
+                format!("{lib}\0{}\0{}", artist.as_deref().unwrap_or(""), crate::search::fold(title.trim()))
+            };
+            // The parts each album has, by its title without the part.
+            let mut parts: HashMap<String, (String, std::collections::HashSet<i64>)> = HashMap::new();
+            for (_, lib, artist, full, ..) in &rows {
+                if let Some((base, n, _)) = full.as_deref().and_then(naming::album_part) {
+                    parts.entry(key(lib, artist, &base)).or_insert_with(|| (base, Default::default())).1.insert(n);
+                }
+            }
+            let tx = c.transaction()?;
+            let mut changed = 0;
+            for (id, lib, artist, full, disc_no, album, disc, disc_name) in rows {
+                let Some(full) = full else { continue };
+                let split = naming::album_part(&full);
+                let k = key(&lib, &artist, split.as_ref().map_or(full.as_str(), |s| s.0.as_str()));
+                let want = match parts.get(&k).filter(|(_, ns)| ns.len() >= 2) {
+                    Some((base, _)) => match split {
+                        Some((_, n, label)) => (Some(base.clone()), Some(n), Some(label)),
+                        // "X" next to "X (Disc 2)"…: first, under its own title.
+                        None => (Some(base.clone()), Some(0), Some(full.clone())),
+                    },
+                    None => (Some(full.clone()), disc_no, None),
+                };
+                if want != (album, disc, disc_name) {
+                    tx.execute("UPDATE media SET album = ?2, disc = ?3, disc_name = ?4 WHERE id = ?1", params![id, want.0, want.1, want.2])?;
+                    changed += 1;
+                }
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+        .await?;
+    if changed > 0 {
+        info!("albums in parts: {changed} songs regrouped");
     }
     Ok(())
 }

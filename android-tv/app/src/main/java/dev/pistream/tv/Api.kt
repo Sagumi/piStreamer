@@ -25,6 +25,9 @@ data class Media(
     val artist: String?,
     /** A song's own artist, when its tags give one (may differ from the album's). */
     val trackArtist: String? = null,
+    /** For a song on an album in several parts: which one, and what it's called ("Disc 2"). */
+    val disc: Int? = null,
+    val discName: String? = null,
     val album: String?,
     val track: Int?,
     val year: Int?,
@@ -279,6 +282,8 @@ class Api(base: String, user: String?, password: String?) {
             episodeEnd = o.intOrNull("episode_end"),
             artist = o.stringOrNull("artist"),
             trackArtist = o.stringOrNull("track_artist"),
+            disc = o.intOrNull("disc"),
+            discName = o.stringOrNull("disc_name"),
             album = o.stringOrNull("album"),
             track = o.intOrNull("track"),
             year = o.intOrNull("year"),

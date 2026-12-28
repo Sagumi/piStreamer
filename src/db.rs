@@ -155,6 +155,16 @@ impl Db {
         if !has_track_artist {
             conn.execute_batch("ALTER TABLE media ADD COLUMN track_artist TEXT;")?;
         }
+        // Albums in several parts ("X (Disc 1)", "X (Disc 2)", or CD1/CD2 folders) shown as
+        // one: the title as tagged (`album_full`) and disc as tagged (`disc_no`) are kept;
+        // `album`, `disc` and `disc_name` are what's shown (see scanner::merge_parts).
+        let has_disc = conn.prepare("SELECT 1 FROM pragma_table_info('media') WHERE name = 'disc'")?.exists([])?;
+        if !has_disc {
+            conn.execute_batch(
+                "ALTER TABLE media ADD COLUMN album_full TEXT; ALTER TABLE media ADD COLUMN disc_no INTEGER; \
+                 ALTER TABLE media ADD COLUMN disc INTEGER; ALTER TABLE media ADD COLUMN disc_name TEXT;",
+            )?;
+        }
         // Version 1: people gained photos; 2: TMDB person ids; 3: genres.
         // Fetch them all again (once, after the next scan).
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -165,6 +175,10 @@ impl Db {
         // every song's tags again (once, at the next scan).
         if version < 4 {
             conn.execute_batch("UPDATE media SET probed = 0 WHERE kind = 'track'; PRAGMA user_version = 4;")?;
+        }
+        // Version 5: discs. Read every song's folders and tags again (once, at the next scan).
+        if version < 5 {
+            conn.execute_batch("UPDATE media SET size = -1 WHERE kind = 'track'; PRAGMA user_version = 5;")?;
         }
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
@@ -211,6 +225,9 @@ pub struct Media {
     pub artist: Option<String>,
     /// A song's own artist, from its tags (may differ from the album's).
     pub track_artist: Option<String>,
+    /// For a song on an album in several parts: which one, and what it's called ("Disc 2").
+    pub disc: Option<i64>,
+    pub disc_name: Option<String>,
     pub album: Option<String>,
     pub track: Option<i64>,
     pub year: Option<i64>,
@@ -244,7 +261,7 @@ pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, \
               WHERE d.media_type = 'tv' AND e.tv_id = d.tmdb_id AND e.season = m.season \
               AND e.episode BETWEEN m.episode AND COALESCE(m.episode_end, m.episode)), m.title), m.show, m.season, \
     m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
-    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end, m.track_artist";
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end, m.track_artist, m.disc, m.disc_name";
 pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id \
     LEFT JOIN metadata d ON d.key = m.meta_key AND d.tmdb_id IS NOT NULL";
 
@@ -267,6 +284,8 @@ impl Media {
             episode: r.get(7)?,
             episode_end: r.get(27)?,
             track_artist: r.get(28)?,
+            disc: r.get(29)?,
+            disc_name: r.get(30)?,
             artist: r.get(8)?,
             album: r.get(9)?,
             track: r.get(10)?,

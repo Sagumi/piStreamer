@@ -545,15 +545,22 @@ async function renderShow(lib, show) {
 
 async function renderAlbum(lib, artist, album) {
   const tracks = (await libItems(lib)).filter(m => m.kind === "track" && (m.artist || "Unknown artist") === artist && (m.album || "Unknown album") === album);
-  tracks.sort((a, b) => (a.track ?? 999) - (b.track ?? 999) || byName(a.title, b.title));
+  tracks.sort((a, b) => (a.disc ?? 0) - (b.disc ?? 0) || (a.track ?? 999) - (b.track ?? 999) || byName(a.title, b.title));
   const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  // An album in several parts: a heading per disc, like a show's seasons.
+  const discs = groupBy(tracks.map((t, i) => [t, i]), ([t]) => t.disc ?? 0);
+  const discTitle = t => t.disc_name || (t.disc ? `Disc ${t.disc}` : "Other");
+  const row = ([t, i]) => `<div class="item" data-i="${i}" data-id="${t.id}"><span class="n">${t.track ?? i + 1}</span>
+      <div class="grow"><div>${esc(t.title)}</div>${t.track_artist && t.track_artist !== t.artist ? `<div class="d">${esc(t.track_artist)}</div>` : ""}</div><span class="d">${t.duration ? fmt(t.duration) : ""}</span></div>`;
+  const list = discs.size > 1
+    ? [...discs.values()].map(rows => `<h2>${esc(discTitle(rows[0][0]))}</h2><div class="list">${rows.map(row).join("")}</div>`).join("")
+    : `<div class="list">${tracks.map((t, i) => row([t, i])).join("")}</div>`;
   view.innerHTML = `<a class="muted" href="#/lib/${enc(lib)}/albums">← ${esc(lib)}</a>
     <div style="display:flex;gap:1.4rem;align-items:flex-end;margin:1rem 0">
       <div style="width:160px" class="square">${thumbEl(`/api/media/${tracks[0]?.id}/thumb?poster=true`, ICON.album)}</div>
-      <div><h1 style="margin:0">${esc(album)}</h1><div class="muted">${esc(artist)} · ${tracks.length} tracks${total ? ` · ${human(total)}` : ""}</div>
+      <div><h1 style="margin:0">${esc(album)}</h1><div class="muted">${esc(artist)}${discs.size > 1 ? ` · ${discs.size} discs` : ""} · ${tracks.length} tracks${total ? ` · ${human(total)}` : ""}</div>
       <p><button class="primary withicon" id="playall">${withPlay("Play album")}</button></p></div></div>
-    <div class="list">${tracks.map((t, i) => `<div class="item" data-i="${i}" data-id="${t.id}"><span class="n">${t.track ?? i + 1}</span>
-      <div class="grow"><div>${esc(t.title)}</div>${t.track_artist && t.track_artist !== t.artist ? `<div class="d">${esc(t.track_artist)}</div>` : ""}</div><span class="d">${t.duration ? fmt(t.duration) : ""}</span></div>`).join("")}</div>`;
+    ${list}`;
   $("#playall").onclick = () => audio.playQueue(tracks, 0);
   view.querySelectorAll(".item").forEach(i => i.onclick = () => audio.playQueue(tracks, +i.dataset.i));
   audio.highlight();
