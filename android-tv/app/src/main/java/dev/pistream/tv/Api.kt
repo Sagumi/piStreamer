@@ -45,6 +45,8 @@ data class Media(
     val addedAt: Long? = null,
     /** TMDB genres (an episode has its show's). */
     val genres: List<String> = emptyList(),
+    /** A favorite: this movie, or for an episode, its show. */
+    val favorite: Boolean = false,
     /** Search results only: what matched ("title", "show", "artist", "album"). */
     val matches: List<String> = emptyList(),
 ) {
@@ -92,7 +94,8 @@ data class Media(
 }
 
 data class Library(val name: String, val kind: String, val count: Int, val online: Boolean)
-data class Home(val continueWatching: List<Media>, val recent: List<Media>)
+/** [favorites]: movies, and for each favorite show one of its episodes standing for it. */
+data class Home(val continueWatching: List<Media>, val recent: List<Media>, val favorites: List<Media> = emptyList())
 /** A subtitle file next to a video. [sdh]: also describes sounds; [forced]: only the foreign lines or signs. */
 data class Subtitle(val index: Int, val label: String, val lang: String, val sdh: Boolean = false, val forced: Boolean = false)
 /** An audio track of a video file; [index] is its position among the file's audio tracks. */
@@ -157,7 +160,11 @@ class Api(base: String, user: String?, password: String?) {
     }
 
     suspend fun home(): Home = JSONObject(get("/api/home")).run {
-        Home(getJSONArray("continue").objects().map(::media), getJSONArray("recent").objects().map(::media))
+        Home(
+            getJSONArray("continue").objects().map(::media),
+            getJSONArray("recent").objects().map(::media),
+            optJSONArray("favorites")?.objects()?.map(::media).orEmpty(),
+        )
     }
 
     suspend fun library(name: String): List<Media> =
@@ -211,6 +218,16 @@ class Api(base: String, user: String?, password: String?) {
         if (duration != null && duration > 0) body.put("duration", duration)
         if (watched != null) body.put("watched", watched)
         request("PUT", "/api/media/$id/progress", body.toString())
+    }
+
+    /** Adds a movie to the favorites, or takes it out. */
+    suspend fun setFavorite(mediaId: Long, favorite: Boolean) {
+        request("PUT", "/api/favorites", JSONObject().put("media_id", mediaId).put("favorite", favorite).toString())
+    }
+
+    /** Adds a whole show to the favorites, or takes it out. */
+    suspend fun setFavorite(library: String, show: String, favorite: Boolean) {
+        request("PUT", "/api/favorites", JSONObject().put("library", library).put("show", show).put("favorite", favorite).toString())
     }
 
     suspend fun scan() {
@@ -298,6 +315,7 @@ class Api(base: String, user: String?, password: String?) {
             tmdbTitle = o.stringOrNull("tmdb_title"),
             tmdbYear = o.intOrNull("tmdb_year"),
             addedAt = o.optLong("added_at", 0L).takeIf { it > 0 },
+            favorite = o.optBoolean("favorite"),
             genres = o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
             matches = o.optJSONArray("matches")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(),
         )

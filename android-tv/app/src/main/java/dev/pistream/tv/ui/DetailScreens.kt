@@ -151,6 +151,15 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
                                             app.refresh++
                                         }
                                     }
+                                    // An episode's show is a favorite from the show's page.
+                                    if (!m.isEpisodeLike && !m.isAudio) {
+                                        FavoriteButton(m.favorite, Modifier.remembered(mem, "fav")) {
+                                            scope.launch {
+                                                runCatching { api.setFavorite(id, !m.favorite) }
+                                                app.refresh++
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -220,6 +229,7 @@ private fun People(meta: Meta) {
 fun ShowScreen(app: AppModel, nav: Nav, mem: ScreenMemory, library: String, show: String) {
     val api = app.api ?: return
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val state = load(app.refresh, library, show) {
         val eps = app.library(library).filter { it.isEpisodeLike && it.show == show }
             .sortedWith(compareBy<Media>({ it.season ?: 0 }, { it.episode ?: 0 }, { it.title.lowercase() }))
@@ -253,9 +263,16 @@ fun ShowScreen(app: AppModel, nav: Nav, mem: ScreenMemory, library: String, show
                         Spacer(Modifier.height(22.dp))
                         val label = (if ((nextUp.position ?: 0.0) > 0 && !nextUp.watched) "Resume " else "Play ") +
                             nextUp.epCode.ifEmpty { nextUp.title }
-                        Box(Modifier.focusRequester(mem.fallback)) {
+                        val favorite = eps.any { it.favorite }
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusRequester(mem.fallback)) {
                             PrimaryButton(label, Modifier.remembered(mem, "playnext"), icon = PiIcons.play) {
                                 app.play(ctx, listOf(nextUp.id))
+                            }
+                            FavoriteButton(favorite, Modifier.remembered(mem, "fav")) {
+                                scope.launch {
+                                    runCatching { api.setFavorite(library, show, !favorite) }
+                                    app.refresh++
+                                }
                             }
                         }
                     }
@@ -341,4 +358,10 @@ fun AlbumScreen(app: AppModel, mem: ScreenMemory, library: String, artist: Strin
         }
         FocusOnShow(mem)
     }
+}
+
+/** Adds to the favorites (shown on the home screen), or says it's one and takes it out. */
+@Composable
+private fun FavoriteButton(favorite: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    SecondaryButton(if (favorite) "Favorite" else "Add to favorites", modifier, icon = if (favorite) PiIcons.starFilled else PiIcons.star, onClick = onClick)
 }

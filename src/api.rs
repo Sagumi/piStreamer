@@ -34,6 +34,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/photo/{name}", get(thumbs::photo))
         .route("/api/media/{id}/subtitles/{idx}", get(subs::serve))
         .route("/api/media/{id}/progress", put(set_progress))
+        .route("/api/favorites", put(set_favorite))
         .route("/api/scan", post(scan))
         .layer(middleware::from_fn_with_state(st.clone(), auth::require))
         .layer(TraceLayer::new_for_http())
@@ -133,6 +134,8 @@ struct Home {
     #[serde(rename = "continue")]
     continue_watching: Vec<Media>,
     recent: Vec<Media>,
+    /// Newest first: movies, and for each show one of its episodes (the first) to stand for it.
+    favorites: Vec<Media>,
 }
 
 async fn home(State(st): State<Arc<AppState>>) -> ApiResult<Home> {
@@ -145,7 +148,18 @@ async fn home(State(st): State<Arc<AppState>>) -> ApiResult<Home> {
     )
     .await?;
     let recent = query_media(&st, "m.kind != 'track'", vec![], "ORDER BY m.added_at DESC, m.id DESC LIMIT 30").await?;
-    Ok(Json(Home { continue_watching, recent }))
+    let favorites = query_media(
+        &st,
+        "m.id IN (SELECT media_id FROM favorite WHERE media_id IS NOT NULL) \
+         OR m.id IN (SELECT (SELECT e.id FROM media e WHERE e.library = f.library AND e.show = f.show \
+                     AND e.kind != 'track' ORDER BY e.season IS NULL, e.season, e.episode, e.title LIMIT 1) \
+                     FROM favorite f WHERE f.show IS NOT NULL)",
+        vec![],
+        "ORDER BY (SELECT MAX(f.added_at) FROM favorite f WHERE f.media_id = m.id \
+                   OR (f.show IS NOT NULL AND f.library = m.library AND f.show = m.show)) DESC",
+    )
+    .await?;
+    Ok(Json(Home { continue_watching, recent, favorites }))
 }
 
 #[derive(Deserialize)]
@@ -242,6 +256,55 @@ async fn set_progress(
             Ok(())
         })
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A movie (`media_id`) or a show (`library` + `show`), and whether it's to be a favorite.
+#[derive(Deserialize)]
+struct FavoriteBody {
+    media_id: Option<i64>,
+    library: Option<String>,
+    show: Option<String>,
+    favorite: bool,
+}
+
+/// PUT /api/favorites: adds or removes a favorite.
+async fn set_favorite(State(st): State<Arc<AppState>>, Json(b): Json<FavoriteBody>) -> Result<StatusCode, ApiError> {
+    let on = b.favorite;
+    match (b.media_id, b.library, b.show) {
+        (Some(id), _, _) => {
+            let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
+            if m.kind == "track" || m.kind == "episode" {
+                return Err(ApiError::Bad("songs and episodes can't be favorites (a show can)".into()));
+            }
+            st.db
+                .call(move |c| {
+                    if on {
+                        c.execute("INSERT OR IGNORE INTO favorite (media_id, added_at) VALUES (?1, ?2)", params![id, now()])?;
+                    } else {
+                        c.execute("DELETE FROM favorite WHERE media_id = ?1", [id])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
+        (None, Some(lib), Some(show)) if !show.is_empty() => {
+            st.db
+                .call(move |c| {
+                    if on {
+                        c.execute(
+                            "INSERT OR IGNORE INTO favorite (library, show, added_at) VALUES (?1, ?2, ?3)",
+                            params![lib, show, now()],
+                        )?;
+                    } else {
+                        c.execute("DELETE FROM favorite WHERE library = ?1 AND show = ?2", params![lib, show])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
+        _ => return Err(ApiError::Bad("give media_id, or library and show".into())),
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -72,6 +72,9 @@ object PiIcons {
     )
     val check = icon("check", "M5 12.5l4.5 4.5L19 7.5" to false)
     val chevronDown = icon("chevronDown", "M6.5 9.5l5.5 5.5 5.5-5.5" to false)
+    private const val STAR = "M12 3.6l2.55 5.2 5.7.83-4.12 4.02.97 5.68L12 16.65l-5.1 2.68.97-5.68L3.75 9.63l5.7-.83z"
+    val star = icon("star", STAR to false)
+    val starFilled = icon("starFilled", STAR to true)
 }
 
 /** The round "back 10 s" / "forward 30 s" arrow with the number inside. */

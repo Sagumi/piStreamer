@@ -87,6 +87,17 @@ CREATE TABLE IF NOT EXISTS fingerprint (
     data     BLOB NOT NULL               -- little-endian u32 values
 );
 
+-- Favorites, shown on the home screen: a movie (media_id), or a whole show (library + show
+-- folder name, as the show pages group episodes).
+CREATE TABLE IF NOT EXISTS favorite (
+    id        INTEGER PRIMARY KEY,
+    media_id  INTEGER UNIQUE REFERENCES media(id) ON DELETE CASCADE,
+    library   TEXT,
+    show      TEXT,
+    added_at  INTEGER NOT NULL,
+    UNIQUE (library, show)
+);
+
 CREATE TABLE IF NOT EXISTS progress (
     media_id   INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
     position   REAL NOT NULL,
@@ -228,6 +239,9 @@ pub struct Media {
     /// For a song on an album in several parts: which one, and what it's called ("Disc 2").
     pub disc: Option<i64>,
     pub disc_name: Option<String>,
+    /// A favorite: this movie, or for an episode, its show.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     pub album: Option<String>,
     pub track: Option<i64>,
     pub year: Option<i64>,
@@ -261,7 +275,9 @@ pub const MEDIA_COLS: &str = "m.id, m.library, m.kind, m.path, \
               WHERE d.media_type = 'tv' AND e.tv_id = d.tmdb_id AND e.season = m.season \
               AND e.episode BETWEEN m.episode AND COALESCE(m.episode_end, m.episode)), m.title), m.show, m.season, \
     m.episode, m.artist, m.album, m.track, m.year, m.size, m.mtime, m.container, m.duration, \
-    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end, m.track_artist, m.disc, m.disc_name";
+    m.video_codec, m.audio_codec, m.width, m.height, m.added_at, p.position, p.watched, m.meta_key, d.title, d.year, d.genres, m.episode_end, m.track_artist, m.disc, m.disc_name, \
+    EXISTS(SELECT 1 FROM favorite f WHERE f.media_id = m.id \
+           OR (f.show IS NOT NULL AND f.library = m.library AND f.show = m.show AND m.kind != 'track'))";
 pub const MEDIA_FROM: &str = "FROM media m LEFT JOIN progress p ON p.media_id = m.id \
     LEFT JOIN metadata d ON d.key = m.meta_key AND d.tmdb_id IS NOT NULL";
 
@@ -286,6 +302,7 @@ impl Media {
             track_artist: r.get(28)?,
             disc: r.get(29)?,
             disc_name: r.get(30)?,
+            favorite: r.get(31)?,
             artist: r.get(8)?,
             album: r.get(9)?,
             track: r.get(10)?,

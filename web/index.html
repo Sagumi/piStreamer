@@ -122,6 +122,8 @@ html.locked{overflow:hidden}
 #modal .meta a{color:inherit}
 #modal .tech{font-size:.82em;color:var(--muted);margin-top:1rem;line-height:1.7}
 #modal .actions{display:flex;gap:.5rem;flex-wrap:wrap}
+.actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+button.fav.on{color:var(--accent)}
 #modal .x{position:absolute;top:.6rem;right:.6rem;border:0;background:none;font-size:1.4rem}
 @media(max-width:600px){#modal .box{flex-direction:column}#modal .poster{width:140px}}
 /* video player */
@@ -353,10 +355,34 @@ function setActive(hash) {
   document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("active", hash === a.getAttribute("href") || (a.getAttribute("href") !== "#/" && hash.startsWith(a.getAttribute("href") + "/"))));
 }
 
+/* ---------- favorites ---------- */
+// A movie, or a whole show (by library and show folder): kept on the server, shared with the TV app.
+const favLabel = on => on ? "★ Favorite" : "☆ Add to favorites";
+async function setFavorite(target, on) {
+  await api("/api/favorites", {method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...target, favorite: on})});
+  libCache.clear();
+}
+// A favorites button that toggles in place.
+function bindFavorite(btn, target, on) {
+  btn.textContent = favLabel(on);
+  btn.classList.toggle("on", on);
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await setFavorite(target, !on); on = !on; btn.textContent = favLabel(on); btn.classList.toggle("on", on); }
+    finally { btn.disabled = false; }
+    if (!location.hash || location.hash === "#/") renderHome(); // the Favorites row behind the popup
+  };
+}
+const episodeLike = m => m.kind === "episode" || (m.kind === "video" && m.show);
+
 async function renderHome() {
   const h = await api("/api/home");
   let html = "";
   if (h.continue.length) html += `<h2>Continue watching</h2><div class="row wide">${h.continue.map(m => mediaCard(m, true)).join("")}</div>`;
+  // A show stands for itself (its card opens the show), a movie opens its details.
+  if (h.favorites?.length) html += `<h2>Favorites</h2><div class="row">${h.favorites.map(m => episodeLike(m)
+    ? groupCard(`#/show/${enc(m.library)}/${enc(m.show)}`, m.id, ICON.show, showOf(m), "TV show")
+    : mediaCard(m)).join("")}</div>`;
   if (h.recent.length) html += `<h2>Recently added</h2><div class="row">${h.recent.map(m => mediaCard(m)).join("")}</div>`;
   if (!html) html = `<div class="empty">Your library is empty. Add <code>[[library]]</code> entries to <code>config.toml</code> and press ⟳ to scan.</div>`;
   view.innerHTML = html;
@@ -531,7 +557,9 @@ async function renderShow(lib, show) {
     <a class="muted" href="#/lib/${enc(lib)}/shows">← ${esc(lib)}</a><h1>${esc(showName(eps, show))}</h1>
     ${t ? `<div class="meta muted">${t.rating ? `<span class="rating">★ ${t.rating.toFixed(1)}</span> · ` : ""}${t.year ?? ""}</div>` : ""}
     ${t?.overview ? `<p class="overview">${esc(t.overview)}</p>` : ""}</div>`;
+  html += `<div class="actions">`;
   if (nextUp) html += `<button class="primary withicon" id="playnext">${withPlay(`${nextUp.position > 0 ? "Resume" : "Play"} ${nextUp.season != null ? epCode(nextUp) : esc(nextUp.title)}`)}</button>`;
+  html += `<button id="fav" class="fav"></button></div>`;
   for (const [s, list] of seasons) {
     html += `<h2>${s ? `Season ${s}` : "Specials / other"}</h2><div class="list">${list.map(e => `
       <div class="item" data-id="${e.id}"><span class="n">${e.episode ?? ""}</span>
@@ -541,6 +569,7 @@ async function renderShow(lib, show) {
   view.innerHTML = html;
   view.querySelectorAll(".item").forEach(i => i.onclick = () => openDetail(+i.dataset.id));
   if (nextUp) $("#playnext").onclick = () => playVideo(nextUp.id);
+  bindFavorite($("#fav"), {library: lib, show}, eps.some(e => e.favorite));
 }
 
 async function renderAlbum(lib, artist, album) {
@@ -571,7 +600,6 @@ async function renderSearch(q) {
   // show stands for the show, a track found by its album or artist for the album.
   const items = await api(`/api/media?q=${enc(q)}`);
   const hit = (m, ...fields) => (m.matches || ["title"]).some(f => fields.includes(f));
-  const episodeLike = m => m.kind === "episode" || (m.kind === "video" && m.show);
   const firstOf = (list, key) => { const seen = new Set(); return list.filter(m => !seen.has(key(m)) && seen.add(key(m))); };
   const movies = items.filter(m => m.kind === "movie" || (m.kind === "video" && !m.show));
   const shows = firstOf(items.filter(m => episodeLike(m) && hit(m, "show")), m => `${m.library}\u0000${m.show}`);
@@ -659,6 +687,7 @@ async function openDetail(id) {
         <button class="primary withicon" data-a="play">${withPlay(resume ? `Resume from ${fmt(m.position)}` : "Play")}</button>
         ${resume ? `<button data-a="restart">Start over</button>` : ""}
         <button data-a="watched">${m.watched ? "Mark unwatched" : "Mark watched"}</button>
+        ${episodeLike(m) ? "" : `<button data-a="fav" class="fav"></button>`}
       </div>
       ${people}
       <div class="tech">
@@ -676,6 +705,8 @@ async function openDetail(id) {
   modal.style.display = "flex"; lockScroll(true);
   $(".x", modal).onclick = closeModal;
   $("[data-a=play]", modal).onclick = () => { closeModal(); playVideo(id, d); };
+  const fav = $("[data-a=fav]", modal);
+  if (fav) bindFavorite(fav, {media_id: m.id}, !!m.favorite);
   const r = $("[data-a=restart]", modal);
   if (r) r.onclick = () => { closeModal(); playVideo(id, d, 0); };
   $("[data-a=watched]", modal).onclick = async () => {

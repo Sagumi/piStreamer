@@ -207,6 +207,7 @@ mod tests {
             track_artist: None,
             disc: None,
             disc_name: None,
+            favorite: false,
         }
     }
 

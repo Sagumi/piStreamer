@@ -203,6 +203,20 @@ private fun HomeContent(app: AppModel, nav: Nav, mem: ScreenMemory) {
             if (home.continueWatching.isNotEmpty()) {
                 add(Section("Continue watching", Shape.Wide, home.continueWatching.map { mediaTile(app, nav, ctx, it, Shape.Wide, "cw") }))
             }
+            if (home.favorites.isNotEmpty()) {
+                // A show's card opens the show; a movie's opens its details.
+                add(Section("Favorites", Shape.Poster, home.favorites.map { m ->
+                    val show = m.show
+                    if (m.isEpisodeLike && show != null) Tile(
+                        key = "fav:show:${m.library}/$show",
+                        title = m.tmdbTitle ?: show,
+                        subtitle = "TV show",
+                        image = api.thumb(m.id, poster = true),
+                        placeholder = PLACEHOLDER["show"]!!,
+                        onClick = { nav.push(Screen.Show(m.library, show)) },
+                    ) else mediaTile(app, nav, ctx, m, Shape.Poster, "fav")
+                }))
+            }
             if (home.recent.isNotEmpty()) {
                 add(Section("Recently added", Shape.Poster, home.recent.map { mediaTile(app, nav, ctx, it, Shape.Poster, "new") }))
             }
