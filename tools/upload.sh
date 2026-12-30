@@ -4,7 +4,7 @@
 #
 #   tools/upload.sh [-n] [--with-tv] USER@HOST:PATH
 #
-#   e.g. tools/upload.sh pi@192.168.2.70:~/piStreamer/
+#   e.g. tools/upload.sh pi@192.168.2.80:~/piStreamer/
 #
 # Only changed files are sent. Files deleted here are deleted there too, except ignored
 # ones: the Pi's target/ (so no full rebuild) and its config.toml are left alone, and so
