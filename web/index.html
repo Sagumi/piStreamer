@@ -872,7 +872,10 @@ async function playVideo(id, detail, startAt) {
   const audioSel = vt.r("audio");
   audioSel.innerHTML = tracks.map(t => `<option value="${t.index}">${esc(t.label)}</option>`).join("");
   vt.r("audiorow").style.display = tracks.length > 1 ? "" : "none";
-  const pick = tracks.find(t => localStorage.audioLang && t.lang === localStorage.audioLang) || tracks.find(t => t.default) || tracks[0];
+  // The language chosen last time, else the file's default: never a commentary track, unless
+  // there is nothing else.
+  const main = tracks.filter(t => !t.commentary);
+  const pick = main.find(t => localStorage.audioLang && t.lang === localStorage.audioLang) || main.find(t => t.default) || main[0] || tracks[0];
   vt.audio = pick?.index ?? 0;
   audioSel.value = vt.audio;
   const modeFor = base => base === "direct" && vt.audio !== 0 ? "remux" : base;
@@ -894,8 +897,8 @@ async function playVideo(id, detail, startAt) {
   const subSel = vt.r("subs");
   subSel.innerHTML = `<option value="">Subtitles off</option>` + d.subtitles.map(s => `<option value="${s.index}">${esc(s.label)}</option>`).join("");
   vt.r("subsrow").style.display = d.subtitles.length ? "" : "none";
-  // Subtitles on: the first full ones (the server lists forced ones after them).
-  const firstSub = d.subtitles.find(s => !s.forced) ?? d.subtitles[0];
+  // Subtitles on: the first full ones (the server lists forced and commentary ones after them).
+  const firstSub = d.subtitles.find(s => !s.forced && !s.commentary) ?? d.subtitles.find(s => !s.commentary) ?? d.subtitles[0];
   subSel.value = localStorage.subsOn && firstSub ? String(firstSub.index) : "";
   subSel.onchange = () => { localStorage.subsOn = subSel.value ? "1" : ""; applySubs(); };
   vt.r("next").style.display = d.next ? "" : "none";

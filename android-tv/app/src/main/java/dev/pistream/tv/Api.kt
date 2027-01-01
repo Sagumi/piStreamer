@@ -97,9 +97,13 @@ data class Library(val name: String, val kind: String, val count: Int, val onlin
 /** [favorites]: movies, and for each favorite show one of its episodes standing for it. */
 data class Home(val continueWatching: List<Media>, val recent: List<Media>, val favorites: List<Media> = emptyList())
 /** A subtitle file next to a video. [sdh]: also describes sounds; [forced]: only the foreign lines or signs. */
-data class Subtitle(val index: Int, val label: String, val lang: String, val sdh: Boolean = false, val forced: Boolean = false)
+/** [embedded]: a text subtitle stream inside the video file, served by PiStream like a sidecar file. */
+data class Subtitle(
+    val index: Int, val label: String, val lang: String, val sdh: Boolean = false, val forced: Boolean = false,
+    val embedded: Boolean = false, val commentary: Boolean = false,
+)
 /** An audio track of a video file; [index] is its position among the file's audio tracks. */
-data class AudioTrack(val index: Int, val label: String, val lang: String, val default: Boolean)
+data class AudioTrack(val index: Int, val label: String, val lang: String, val default: Boolean, val commentary: Boolean = false)
 data class Meta(
     val title: String?, val overview: String?, val year: Int?, val rating: Double?, val hasBackdrop: Boolean,
     /** The TMDB page. */
@@ -177,10 +181,10 @@ class Api(base: String, user: String?, password: String?) {
         Detail(
             media = media(getJSONObject("media")),
             subtitles = optJSONArray("subtitles")?.objects()?.map {
-                Subtitle(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("sdh"), it.optBoolean("forced"))
+                Subtitle(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("sdh"), it.optBoolean("forced"), it.optBoolean("embedded"), it.optBoolean("commentary"))
             }.orEmpty(),
             audio = optJSONArray("audio")?.objects()?.map {
-                AudioTrack(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("default"))
+                AudioTrack(it.getInt("index"), it.optString("label"), it.optString("lang"), it.optBoolean("default"), it.optBoolean("commentary"))
             }.orEmpty(),
             next = longOrNull("next"),
             meta = optJSONObject("meta")?.let {

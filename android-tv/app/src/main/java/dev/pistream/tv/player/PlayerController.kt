@@ -41,7 +41,10 @@ import java.util.Locale
 import kotlin.math.abs
 
 /** A subtitle choice: a file next to the video ("sub0"), or a track inside it. */
-data class TextChoice(val key: String, val label: String, val lang: String?, val group: TrackGroup, val track: Int, val forced: Boolean = false)
+data class TextChoice(
+    val key: String, val label: String, val lang: String?, val group: TrackGroup, val track: Int,
+    val forced: Boolean = false, val commentary: Boolean = false,
+)
 
 /**
  * Plays a queue of library items. Direct play when the TV can decode the file; otherwise
@@ -165,10 +168,12 @@ class PlayerController(
             detail = d
             textChoices = emptyList()
             remuxForAudio = false
-            // The language picked last time, else the file's default track.
-            val byLang = prefs.audioLang.takeIf { it.isNotEmpty() }?.let { lang -> d.audio.firstOrNull { it.lang == lang } }
+            // The language picked last time, else the file's default track: never a commentary
+            // track, unless there is nothing else.
+            val main = d.audio.filter { !it.commentary }
+            val byLang = prefs.audioLang.takeIf { it.isNotEmpty() }?.let { lang -> main.firstOrNull { it.lang == lang } }
             audioChosen = byLang != null
-            audioSelected = (byLang ?: d.audio.firstOrNull { it.default } ?: d.audio.firstOrNull())?.index ?: 0
+            audioSelected = (byLang ?: main.firstOrNull { it.default } ?: main.firstOrNull() ?: d.audio.firstOrNull())?.index ?: 0
             val from = start ?: d.media.position?.takeIf { !d.media.watched } ?: 0.0
             val m = Playback.choose(context, d.media, prefs.directPlay, d.ffmpeg)
             load(m, from)
@@ -542,12 +547,16 @@ class PlayerController(
             if (applyAudio(tracks)) return
         }
         val choices = mutableListOf<TextChoice>()
+        // The server already serves the text subtitles inside the file (in every playback
+        // mode): hide the player's own copies of them. Picture ones (DVD, PGS) stay.
+        val serverHasEmbedded = detail?.subtitles?.any { it.embedded } == true
         for (g in tracks.groups) {
             if (g.type != C.TRACK_TYPE_TEXT) continue
             for (i in 0 until g.length) {
                 if (!g.isTrackSupported(i)) continue
                 val f = g.getTrackFormat(i)
                 val sidecar = f.id?.substringAfterLast(':')?.takeIf { it.startsWith("sub") }
+                if (sidecar == null && serverHasEmbedded && isTextSubtitle(f)) continue
                 val key = sidecar ?: "emb:${f.id ?: choices.size}"
                 val lang = f.language?.takeIf { it.isNotBlank() && it != "und" }
                 val langName = lang?.let { Locale.forLanguageTag(it).displayLanguage.takeIf { n -> n.isNotBlank() } }
@@ -555,14 +564,15 @@ class PlayerController(
                     // The server's label already says SDH or Forced.
                     val s = detail?.subtitles?.find { "sub${it.index}" == sidecar }
                     val label = f.label?.takeIf { it.isNotBlank() } ?: langName ?: "Track ${choices.size + 1}"
-                    choices += TextChoice(key, label, lang, g.mediaTrackGroup, i, forced = s?.forced == true)
+                    choices += TextChoice(key, label, lang, g.mediaTrackGroup, i, forced = s?.forced == true, commentary = s?.commentary == true)
                 } else {
                     // In the file: the track's title, else its language. Matroska's "forced" flag
                     // reaches the player (its hearing-impaired one doesn't: name the track "… SDH").
                     val forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0
                     val label = f.label?.takeIf { it.isNotBlank() } ?: langName ?: "Track ${choices.size + 1}"
                     val sayForced = forced && !label.contains("forced", ignoreCase = true)
-                    choices += TextChoice(key, label + if (sayForced) " (Forced, in file)" else " (in file)", lang, g.mediaTrackGroup, i, forced)
+                    val commentary = f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0
+                    choices += TextChoice(key, label + if (sayForced) " (Forced, in file)" else " (in file)", lang, g.mediaTrackGroup, i, forced, commentary)
                 }
             }
         }
@@ -572,9 +582,10 @@ class PlayerController(
             // First tracks for this item: pick subtitles in the language chosen last time.
             textInitFor = m.id
             val lang = prefs.subtitleLang
-            // Full subtitles over forced ones (those only cover the foreign lines).
-            textSelected = if (lang.isEmpty()) null else
-                (textChoices.firstOrNull { it.lang == lang && !it.forced } ?: textChoices.firstOrNull { it.lang == lang })?.key
+            // Full subtitles over forced ones (those only cover the foreign lines), and never
+            // a commentary track's.
+            val inLang = textChoices.filter { it.lang == lang && !it.commentary }
+            textSelected = if (lang.isEmpty()) null else (inLang.firstOrNull { !it.forced } ?: inLang.firstOrNull())?.key
         }
         val c = textChoices.find { it.key == textSelected }
         val selectedNow = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
@@ -631,4 +642,17 @@ class PlayerController(
         /** In millibels: +600 mB ≈ 2× the amplitude. */
         const val VOLUME_BOOST_MB = 600
     }
+}
+
+/**
+ * A text subtitle track (SubRip, SSA/ASS, WebVTT, MP4 text), as opposed to a picture one
+ * (DVD, PGS, DVB). Subtitles parsed while the file is read show up as Media3 cues, with
+ * the original format in `codecs`.
+ */
+private fun isTextSubtitle(f: androidx.media3.common.Format): Boolean {
+    val mime = if (f.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) f.codecs else f.sampleMimeType
+    return mime in setOf(
+        MimeTypes.APPLICATION_SUBRIP, MimeTypes.TEXT_SSA, MimeTypes.TEXT_VTT,
+        MimeTypes.APPLICATION_TX3G, MimeTypes.APPLICATION_MP4VTT,
+    )
 }

@@ -188,7 +188,11 @@ async fn list_media(State(st): State<Arc<AppState>>, Query(q): Query<ListQuery>)
 async fn media_detail(State(st): State<Arc<AppState>>, Path(id): Path<i64>) -> ApiResult<Value> {
     let m = st.db.get(id).await?.ok_or(ApiError::NotFound)?;
     let decision = stream::decide(&m);
-    let subtitles = subs::list(&m.path);
+    let subtitles = subs::list(&st, &m).await;
+    // Subtitles inside the file: extracted now, so they're ready when playback starts.
+    if subtitles.iter().any(|s| s.embedded) {
+        subs::prefetch(st.clone(), m.clone());
+    }
     // Audio tracks to choose from (video files only; music has one).
     let audio = if st.ffprobe_ok && !stream::is_audio_only(&m) {
         crate::probe::audio_tracks(&st.cfg.transcode.ffprobe, &m.path, m.mtime).await

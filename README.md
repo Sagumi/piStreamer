@@ -13,7 +13,8 @@ comfortably on a Raspberry Pi. It's one binary with the web UI built in.
   devices, HEVC files are remuxed instead of transcoded, because the device decodes HEVC itself.
 - **Resume**: picks up where you stopped, with Continue watching, Recently added, watched marks
   and auto-play of the next episode.
-- **Subtitles**: `.srt` and `.vtt` files next to the video (`Movie.en.srt`), converted on the fly.
+- **Subtitles**: `.srt` and `.vtt` files next to the video (`Movie.en.srt`), and the text
+  subtitle tracks inside the file (SubRip, ASS/SSA, MP4 text), converted on the fly.
 - **Posters and info**: optional [TMDB](https://www.themoviedb.org) support adds posters,
   backgrounds, plots and ratings. Your own `poster.jpg`, `folder.jpg` or `cover.jpg` always wins.
   Without TMDB, a representative video frame is used (embedded art for music).
@@ -186,7 +187,9 @@ good alternatives.
   the stream ffmpeg has already produced. Use the PiStream controls to jump further.
 - **Basic auth on iOS**: HLS doesn't need it, but direct play on an iPhone or iPad with login
   enabled is untested. If it fails, the player falls back to HLS remux.
-- Embedded subtitles (inside MKV) aren't extracted yet; only sidecar files are used.
+- Picture subtitles inside a file (DVD, Blu-ray PGS) aren't offered by the server: they'd have
+  to be burnt into the video. The TV app still shows them in direct play, marked "(in file)".
+  Text tracks are extracted once per file into `data_dir/subs`.
 - TMDB fills in movies and shows only. There are no per-episode titles or stills, no cast, and
   nothing for music. There are no multi-user profiles yet.
 - No DLNA or Chromecast.

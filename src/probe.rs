@@ -98,6 +98,9 @@ pub struct AudioTrack {
     pub lang: String,
     /// Marked as the default track in the file.
     pub default: bool,
+    /// A commentary track: never picked on its own for a language.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub commentary: bool,
 }
 
 /// Audio tracks per (file, modification time): reading them takes ffprobe a moment, and
@@ -140,7 +143,9 @@ fn audio_track(index: usize, s: Stream) -> AudioTrack {
     {
         parts.push(title);
     }
-    if s.disposition.get("comment").copied().unwrap_or(0) == 1 && !parts.iter().any(|p| p.to_lowercase().contains("comment")) {
+    let flagged = s.disposition.get("comment").copied().unwrap_or(0) == 1;
+    let titled = parts.iter().any(|p| mentions_commentary(p));
+    if flagged && !titled {
         parts.push("Commentary".into());
     }
     if let Some(ch) = s.channels {
@@ -160,6 +165,79 @@ fn audio_track(index: usize, s: Stream) -> AudioTrack {
         label: parts.join(" · "),
         lang,
         default: s.disposition.get("default").copied().unwrap_or(0) == 1,
+        commentary: flagged || titled,
+    }
+}
+
+/// "Commentary", "Director's commentary", "Commentaire audio", "Comentario"…
+pub fn mentions_commentary(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["comment", "comentario", "kommentar"].iter().any(|w| t.contains(w))
+}
+
+/// One subtitle stream inside a video file.
+#[derive(Debug, Clone)]
+pub struct SubtitleStream {
+    /// Position among the file's subtitle streams (ffmpeg's `0:s:N`).
+    pub position: usize,
+    pub codec: String,
+    /// ISO 639 code from the file ("eng", "fre", ...), "" if not tagged.
+    pub lang: String,
+    pub title: String,
+    pub forced: bool,
+    /// Marked in the file as for hearing-impaired viewers.
+    pub sdh: bool,
+    /// Marked in the file as commentary.
+    pub commentary: bool,
+}
+
+impl SubtitleStream {
+    /// Text subtitles, which can be turned into WebVTT. DVD, Blu-ray (PGS) and DVB subtitles
+    /// are pictures: those can only be burnt into the video.
+    pub fn is_text(&self) -> bool {
+        matches!(self.codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "mov_text" | "webvtt" | "text")
+    }
+}
+
+type SubtitleCache = HashMap<(String, i64), Vec<SubtitleStream>>;
+static SUBTITLE_CACHE: std::sync::LazyLock<std::sync::Mutex<SubtitleCache>> = std::sync::LazyLock::new(Default::default);
+
+/// The subtitle streams inside a file, remembered per (file, modification time).
+pub async fn subtitle_streams(ffprobe: &str, path: &str, mtime: i64) -> Vec<SubtitleStream> {
+    let key = (path.to_string(), mtime);
+    if let Some(t) = SUBTITLE_CACHE.lock().unwrap().get(&key) {
+        return t.clone();
+    }
+    let fut = Command::new(ffprobe)
+        .args(["-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "s"])
+        .arg(path)
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(20), fut).await else { return vec![] };
+    if !out.status.success() {
+        return vec![];
+    }
+    let Ok(parsed) = serde_json::from_slice::<Output>(&out.stdout) else { return vec![] };
+    let streams: Vec<SubtitleStream> = parsed.streams.into_iter().enumerate().map(|(i, s)| subtitle_stream(i, s)).collect();
+    let mut cache = SUBTITLE_CACHE.lock().unwrap();
+    if cache.len() > 2000 {
+        cache.clear();
+    }
+    cache.insert(key, streams.clone());
+    streams
+}
+
+fn subtitle_stream(position: usize, s: Stream) -> SubtitleStream {
+    let tag = |k: &str| s.tags.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim().to_string());
+    let flag = |k: &str| s.disposition.get(k).copied().unwrap_or(0) == 1;
+    SubtitleStream {
+        position,
+        codec: s.codec_name.unwrap_or_default(),
+        lang: tag("language").filter(|l| !l.is_empty() && l != "und").unwrap_or_default(),
+        title: tag("title").unwrap_or_default(),
+        forced: flag("forced"),
+        sdh: flag("hearing_impaired"),
+        commentary: flag("comment"),
     }
 }
 
@@ -232,13 +310,30 @@ mod tests {
 
         let t = audio_track(1, stream(serde_json::json!({"codec_name": "aac", "channels": 2,
             "tags": {"language": "eng", "title": "Director's Commentary"}})));
-        assert_eq!(t.label, "English · Director's Commentary · Stereo · AAC");
+        assert_eq!((t.label.as_str(), t.commentary), ("English · Director's Commentary · Stereo · AAC", true));
+        // Flagged in the file, no title: named from the flag.
+        let t = audio_track(1, stream(serde_json::json!({"codec_name": "aac", "channels": 2,
+            "tags": {"language": "fre"}, "disposition": {"comment": 1}})));
+        assert_eq!((t.label.as_str(), t.commentary), ("French · Commentary · Stereo · AAC", true));
+        let t = audio_track(1, stream(serde_json::json!({"codec_name": "ac3", "tags": {"language": "fre", "title": "Commentaire du réalisateur"}})));
+        assert!(t.commentary);
 
         // A title that only repeats the language is dropped; untagged tracks are numbered.
         let t = audio_track(2, stream(serde_json::json!({"codec_name": "dts", "channels": 8,
             "tags": {"LANGUAGE": "eng", "title": "English"}, "disposition": {"comment": 0}})));
         assert_eq!(t.label, "English · 7.1 · DTS");
         let t = audio_track(3, stream(serde_json::json!({"codec_name": "eac3", "tags": {"language": "und"}})));
-        assert_eq!((t.label.as_str(), t.lang.as_str()), ("Track 4 · Dolby Digital Plus", ""));
+        assert_eq!((t.label.as_str(), t.lang.as_str(), t.commentary), ("Track 4 · Dolby Digital Plus", "", false));
+    }
+
+    #[test]
+    fn subtitle_streams_text_or_picture() {
+        let s = subtitle_stream(2, stream(serde_json::json!({"codec_name": "subrip",
+            "tags": {"language": "eng", "title": "English SDH"}, "disposition": {"forced": 0, "hearing_impaired": 1}})));
+        assert_eq!((s.position, s.lang.as_str(), s.title.as_str(), s.sdh, s.forced, s.is_text()), (2, "eng", "English SDH", true, false, true));
+        let s = subtitle_stream(0, stream(serde_json::json!({"codec_name": "dvd_subtitle", "tags": {"language": "und"}})));
+        assert_eq!((s.lang.as_str(), s.is_text()), ("", false));
+        assert!(!subtitle_stream(0, stream(serde_json::json!({"codec_name": "hdmv_pgs_subtitle"}))).is_text());
+        assert!(subtitle_stream(0, stream(serde_json::json!({"codec_name": "ass"}))).is_text());
     }
 }

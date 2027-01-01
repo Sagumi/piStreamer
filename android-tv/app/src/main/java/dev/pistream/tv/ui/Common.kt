@@ -125,7 +125,7 @@ fun PrimaryButton(label: String, modifier: Modifier = Modifier, icon: ImageVecto
     ) {
         if (icon != null) Icon(icon, null, Modifier.size(20.dp).padding(end = 2.dp))
         if (icon != null) Box(Modifier.size(8.dp))
-        Text(label, style = MaterialTheme.typography.titleSmall)
+        Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
     }
 }
 
@@ -142,7 +142,7 @@ fun SecondaryButton(label: String, modifier: Modifier = Modifier, icon: ImageVec
     ) {
         if (icon != null) Icon(icon, null, Modifier.size(20.dp))
         if (icon != null) Box(Modifier.size(8.dp))
-        Text(label, style = MaterialTheme.typography.titleSmall)
+        Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
     }
 }
 

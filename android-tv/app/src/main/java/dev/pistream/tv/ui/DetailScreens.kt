@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -137,7 +138,13 @@ fun DetailScreen(app: AppModel, nav: Nav, mem: ScreenMemory, id: Long) {
                                 if (meta != null) People(meta)
                                 Spacer(Modifier.height(28.dp))
                                 val resumeAt = m.position?.takeIf { it > 5 && !m.watched }
-                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.focusRequester(mem.fallback)) {
+                                // Wraps to a second line when Resume, Start over, Mark watched and
+                                // Favorites don't fit side by side.
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.focusRequester(mem.fallback),
+                                ) {
                                     PrimaryButton(
                                         if (resumeAt != null) "Resume from ${clock(resumeAt)}" else "Play",
                                         Modifier.remembered(mem, "play"), icon = PiIcons.play,
